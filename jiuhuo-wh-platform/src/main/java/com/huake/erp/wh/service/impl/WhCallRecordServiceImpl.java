@@ -77,42 +77,12 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     private WhAsrClient whAsrClient;
 
     /**
-     * DIALING 僵尸收口：超过 2 小时仍处于呼叫中且无结束时间的记录置为未接通。
-     * 真实线路回调丢失时，避免台账长期挂「通话中」拖累接通率口径。
-     * <p>
-     * 说明：remark 拼接必须走参数绑定，不能用 setSql 拼中文字面量。
-     * 早期实现用 setSql 拼中文，JDBC 侧按单字节字符集发送后落库成乱码，历史数据可读性被破坏。
+     * DIALING 僵尸收口已移到定时任务 {@link com.huake.erp.wh.job.WhCallMaintenanceJob}，
+     * 分页查询只做读操作，避免每次翻页都触发批量写入。
      */
-    private void closeStaleDialing() {
-        Date threshold = new Date(System.currentTimeMillis() - 2 * 60 * 60 * 1000L);
-        LambdaQueryWrapper<WhCallRecord> lw = new LambdaQueryWrapper<>();
-        lw.eq(WhCallRecord::getStatus, "DIALING")
-                .lt(WhCallRecord::getCallTime, threshold)
-                .isNull(WhCallRecord::getCallEndTime);
-        List<WhCallRecord> staleList = whCallRecordMapper.selectList(lw);
-        if (staleList == null || staleList.isEmpty()) {
-            return;
-        }
-        String suffix = "；呼叫超时未收到平台回执，自动置为未接通";
-        Date now = new Date();
-        for (WhCallRecord record : staleList) {
-            WhCallRecord update = new WhCallRecord();
-            update.setId(record.getId());
-            update.setStatus("NO_ANSWER");
-            update.setCallEndTime(now);
-            String remark = record.getRemark();
-            if (remark == null || remark.trim().isEmpty()) {
-                update.setRemark("呼叫超时未收到平台回执，系统自动置为未接通");
-            } else {
-                update.setRemark(remark + suffix);
-            }
-            whCallRecordMapper.updateById(update);
-        }
-    }
 
     @Override
     public BaseResult<Page<WhCallRecordPageRespVo>> page(WhCallRecordPageReqVo reqVo) {
-        closeStaleDialing();
         Page<WhCallRecord> page = new Page<>(reqVo.getPageNum(), reqVo.getPageSize());
         LambdaQueryWrapper<WhCallRecord> wrapper = buildWrapper(reqVo);
         wrapper.orderByDesc(WhCallRecord::getCallTime);
