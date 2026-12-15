@@ -195,7 +195,13 @@ CREATE TABLE `wh_call_record` (
   KEY `idx_wh_record_target` (`target_type`,`target_id`),
   KEY `idx_wh_record_time` (`call_time`),
   KEY `idx_wh_record_org` (`caller_org_id`),
-  KEY `idx_wh_call_platform_call` (`platform_call_id`)
+  KEY `idx_wh_call_platform_call` (`platform_call_id`),
+  KEY `idx_wh_record_tenant_time` (`tenant_id`,`call_time`),
+  KEY `idx_wh_record_tenant_status_time` (`tenant_id`,`status`,`call_time`),
+  KEY `idx_wh_record_tenant_caller_time` (`tenant_id`,`caller_user_id`,`call_time`),
+  KEY `idx_wh_record_tenant_org_time` (`tenant_id`,`caller_org_id`,`call_time`),
+  KEY `idx_wh_record_tenant_callee` (`tenant_id`,`callee_phone`),
+  KEY `idx_wh_record_tenant_platform` (`tenant_id`,`platform_call_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=2123645812640145411 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='外呼通话记录表';
 
 DROP TABLE IF EXISTS `wh_call_task`;
@@ -247,7 +253,9 @@ CREATE TABLE `wh_call_task_customer` (
   `create_name` varchar(64) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_task` (`task_id`,`dial_status`),
-  KEY `idx_source` (`source_id`)
+  KEY `idx_source` (`source_id`),
+  KEY `idx_wh_task_customer_tenant_task` (`tenant_id`,`task_id`,`dial_status`),
+  KEY `idx_wh_task_customer_tenant_record` (`tenant_id`,`call_record_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=2123800000000000104 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='任务名单明细';
 
 DROP TABLE IF EXISTS `wh_config`;
@@ -265,7 +273,8 @@ CREATE TABLE `wh_config` (
   `update_time` datetime DEFAULT NULL,
   `delete_flag` tinyint NOT NULL DEFAULT '0',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_key` (`config_key`,`tenant_id`)
+  UNIQUE KEY `uk_key` (`config_key`,`tenant_id`),
+  KEY `idx_wh_config_tenant_key` (`tenant_id`,`config_key`)
 ) ENGINE=InnoDB AUTO_INCREMENT=2125000000000000003 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='外呼系统配置';
 
 DROP TABLE IF EXISTS `wh_config_audit`;
@@ -618,7 +627,8 @@ CREATE TABLE `wh_transcript` (
   `tenant_id` bigint NOT NULL DEFAULT '0' COMMENT '租户ID',
   `create_name` varchar(64) DEFAULT NULL,
   PRIMARY KEY (`id`),
-  KEY `idx_call` (`call_record_id`)
+  KEY `idx_call` (`call_record_id`),
+  KEY `idx_wh_transcript_tenant_call` (`tenant_id`,`call_record_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=2121986148827475971 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='转写稿';
 
 SET FOREIGN_KEY_CHECKS = 1;
