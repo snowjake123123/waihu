@@ -64,6 +64,15 @@ public class WhPlatformResolver {
     }
 
     /**
+     * 当前线程显式绑定的租户，未绑定返回 null。
+     * 供租户插件判断：回调/定时任务这类无登录态入口绑定后必须按租户过滤。
+     */
+    public static Long boundTenantId() {
+        Long[] ctx = CONTEXT.get();
+        return ctx == null ? null : ctx[0];
+    }
+
+    /**
      * 清理线程变量，避免线程池复用污染。
      */
     public static void clear() {
