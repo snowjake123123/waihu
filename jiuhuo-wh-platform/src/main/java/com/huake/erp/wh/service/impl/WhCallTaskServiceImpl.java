@@ -1,0 +1,286 @@
+package com.huake.erp.wh.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.huake.erp.common.tools.util.SecurityUtil;
+import com.huake.erp.model.base.response.BaseResult;
+import com.huake.erp.security.model.SecurityUserInfo;
+import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
+import com.huake.erp.wh.dao.mapper.WhCallTaskMapper;
+import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
+import com.huake.erp.wh.entity.WhCallTask;
+import com.huake.erp.wh.entity.WhCallTaskCustomer;
+import com.huake.erp.wh.entity.WhPhoneAuth;
+import com.huake.erp.wh.service.WhCallTaskService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import javax.annotation.Resource;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 外呼任务 Service 实现
+ * @author mcf
+ */
+@Service
+public class WhCallTaskServiceImpl implements WhCallTaskService {
+
+    @Resource
+    private WhCallTaskMapper whCallTaskMapper;
+    @Resource
+    private WhCallTaskCustomerMapper whCallTaskCustomerMapper;
+    @Resource
+    private WhPhoneAuthMapper whPhoneAuthMapper;
+
+    /**
+     * 校验归属坐席是否已开通外呼授权
+     * <p>
+     * 任务只能派给「坐席与授权」里启用中的坐席，避免没有外呼权限的人拿到任务。
+     *
+     * @return 校验不通过时返回提示文案，通过返回 null
+     */
+    private String checkSeatAuthorized(Long userId) {
+        if (userId == null) {
+            return "请选择归属坐席";
+        }
+        SecurityUserInfo current = currentUser();
+        Long tenantId = current == null ? null : current.getTenantId();
+        LambdaQueryWrapper<WhPhoneAuth> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(WhPhoneAuth::getDeleteFlag, 0)
+                .eq(WhPhoneAuth::getAuthStatus, 1)
+                .eq(WhPhoneAuth::getUserId, userId);
+        if (tenantId != null) {
+            wrapper.eq(WhPhoneAuth::getTenantId, tenantId);
+        }
+        if (whPhoneAuthMapper.selectCount(wrapper) > 0) {
+            return null;
+        }
+        return "归属坐席未开通外呼授权，请先在「坐席与授权」中为其授权";
+    }
+
+    @Override
+    public BaseResult<Page<WhCallTask>> page(Map<String, Object> params) {
+        int pageNum = params.get("pageNum") != null ? Integer.parseInt(params.get("pageNum").toString()) : 1;
+        int pageSize = params.get("pageSize") != null ? Integer.parseInt(params.get("pageSize").toString()) : 10;
+        Page<WhCallTask> page = new Page<>(pageNum, pageSize);
+        LambdaQueryWrapper<WhCallTask> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(WhCallTask::getDeleteFlag, 0);
+        if (params.get("status") != null && StringUtils.hasText(params.get("status").toString())) {
+            wrapper.eq(WhCallTask::getStatus, params.get("status"));
+        }
+        if (params.get("taskName") != null && StringUtils.hasText(params.get("taskName").toString())) {
+            wrapper.like(WhCallTask::getTaskName, params.get("taskName"));
+        }
+        if (params.get("sourceType") != null && StringUtils.hasText(params.get("sourceType").toString())) {
+            wrapper.eq(WhCallTask::getSourceType, params.get("sourceType"));
+        }
+        if (params.get("ownerUserId") != null && StringUtils.hasText(params.get("ownerUserId").toString())) {
+            wrapper.eq(WhCallTask::getOwnerUserId, Long.parseLong(params.get("ownerUserId").toString()));
+        }
+        // 任务所属日期：按自然日过滤 plan_time
+        String taskDate = params.get("taskDate") != null ? params.get("taskDate").toString() : null;
+        if (StringUtils.hasText(taskDate)) {
+            LocalDate day = LocalDate.parse(taskDate);
+            Date start = Date.from(day.atStartOfDay(ZoneId.systemDefault()).toInstant());
+            Date end = Date.from(day.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant());
+            wrapper.ge(WhCallTask::getPlanTime, start).lt(WhCallTask::getPlanTime, end);
+        }
+        // 排序：时间/数字列，默认创建时间倒序
+        String sortField = params.get("sortField") != null ? params.get("sortField").toString() : "";
+        boolean asc = params.get("sortOrder") != null && "asc".equalsIgnoreCase(params.get("sortOrder").toString());
+        switch (sortField) {
+            case "planTime":
+                wrapper.orderBy(true, asc, WhCallTask::getPlanTime);
+                break;
+            case "totalCount":
+                wrapper.orderBy(true, asc, WhCallTask::getTotalCount);
+                break;
+            case "calledCount":
+                wrapper.orderBy(true, asc, WhCallTask::getCalledCount);
+                break;
+            case "connectedCount":
+                wrapper.orderBy(true, asc, WhCallTask::getConnectedCount);
+                break;
+            case "createTime":
+                wrapper.orderBy(true, asc, WhCallTask::getCreateTime);
+                break;
+            default:
+                wrapper.orderByDesc(WhCallTask::getCreateTime);
+        }
+        return BaseResult.ofSuccess(whCallTaskMapper.selectPage(page, wrapper));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BaseResult<WhCallTask> create(WhCallTask task, List<WhCallTaskCustomer> customers) {
+        List<WhCallTaskCustomer> customerList = customers == null ? new ArrayList<>() : customers;
+        if (customerList.isEmpty()) {
+            return BaseResult.ofFail(4602, "任务名单不能为空，请通过「指定联系人」添加号码");
+        }
+        // 任务所属日期未选时默认当天
+        if (task.getPlanTime() == null) {
+            task.setPlanTime(Date.from(LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant()));
+        }
+        // 任务归属兜底：未指定负责人时取当前登录用户，避免 owner_user_id 非空约束导致创建失败
+        if (task.getOwnerUserId() == null || task.getOwnerOrgId() == null || !StringUtils.hasText(task.getOwnerUserName())) {
+            SecurityUserInfo current = currentUser();
+            if (current != null) {
+                if (task.getOwnerUserId() == null) {
+                    task.setOwnerUserId(current.getUserId());
+                }
+                if (task.getOwnerOrgId() == null) {
+                    task.setOwnerOrgId(current.getOrgId());
+                }
+                if (!StringUtils.hasText(task.getOwnerUserName())) {
+                    String name = current.getAdminName();
+                    task.setOwnerUserName(StringUtils.hasText(name) ? name : "当前用户");
+                }
+            }
+        }
+        task.setTaskNo("WH" + System.currentTimeMillis());
+        task.setStatus("PENDING");
+        task.setTotalCount(customerList.size());
+        task.setCalledCount(0);
+        task.setConnectedCount(0);
+        task.setCreateTime(new Date());
+        String seatErr = checkSeatAuthorized(task.getOwnerUserId());
+        if (seatErr != null) {
+            return BaseResult.ofFail(4603, seatErr);
+        }
+        whCallTaskMapper.insert(task);
+        for (WhCallTaskCustomer c : customerList) {
+            c.setTaskId(task.getId());
+            c.setDialStatus("PENDING");
+            c.setCreateTime(new Date());
+            whCallTaskCustomerMapper.insert(c);
+        }
+        return BaseResult.ofSuccess(task);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BaseResult<WhCallTask> update(WhCallTask task, List<WhCallTaskCustomer> customers) {
+        if (task.getId() == null) {
+            return BaseResult.ofFail(4600, "任务 ID 不能为空");
+        }
+        WhCallTask existing = whCallTaskMapper.selectById(task.getId());
+        if (existing == null || (existing.getDeleteFlag() != null && existing.getDeleteFlag() == 1)) {
+            return BaseResult.ofFail(4601, "任务不存在或已删除");
+        }
+        WhCallTask patch = new WhCallTask();
+        patch.setId(task.getId());
+        patch.setTaskName(task.getTaskName());
+        patch.setSourceType(task.getSourceType());
+        if (task.getOwnerUserId() != null) {
+            String seatErr = checkSeatAuthorized(task.getOwnerUserId());
+            if (seatErr != null) {
+                return BaseResult.ofFail(4603, seatErr);
+            }
+        }
+        patch.setOwnerUserId(task.getOwnerUserId());
+        patch.setOwnerUserName(task.getOwnerUserName());
+        patch.setOwnerOrgId(task.getOwnerOrgId());
+        patch.setPlanTime(task.getPlanTime());
+        patch.setRemark(task.getRemark());
+        patch.setRemoveRestricted(task.getRemoveRestricted());
+        patch.setDedupeByPhone(task.getDedupeByPhone());
+        patch.setUpdateTime(new Date());
+        if (customers != null) {
+            if (customers.isEmpty()) {
+                return BaseResult.ofFail(4602, "任务名单不能为空，请通过「指定联系人」添加号码");
+            }
+            LambdaQueryWrapper<WhCallTaskCustomer> oldWrapper = new LambdaQueryWrapper<>();
+            oldWrapper.eq(WhCallTaskCustomer::getTaskId, task.getId());
+            oldWrapper.eq(WhCallTaskCustomer::getDeleteFlag, 0);
+            List<WhCallTaskCustomer> oldList = whCallTaskCustomerMapper.selectList(oldWrapper);
+            Set<String> oldPhones = new HashSet<>();
+            for (WhCallTaskCustomer old : oldList) {
+                oldPhones.add(old.getPhone() == null ? "" : old.getPhone());
+            }
+            Set<String> newPhones = new HashSet<>();
+            for (WhCallTaskCustomer c : customers) {
+                newPhones.add(c.getPhone() == null ? "" : c.getPhone());
+            }
+            // 名单号码没变化时只更新任务信息，保留已拨进度
+            if (oldPhones.size() != newPhones.size() || !oldPhones.containsAll(newPhones)) {
+                // 旧名单逻辑删除后按新名单重建，拨号进度归零
+                for (WhCallTaskCustomer old : oldList) {
+                    WhCallTaskCustomer del = new WhCallTaskCustomer();
+                    del.setId(old.getId());
+                    del.setDeleteFlag(1);
+                    whCallTaskCustomerMapper.updateById(del);
+                }
+                for (WhCallTaskCustomer c : customers) {
+                    c.setTaskId(task.getId());
+                    c.setDialStatus("PENDING");
+                    c.setCreateTime(new Date());
+                    c.setDeleteFlag(0);
+                    whCallTaskCustomerMapper.insert(c);
+                }
+                patch.setTotalCount(customers.size());
+                patch.setCalledCount(0);
+                patch.setConnectedCount(0);
+            }
+        }
+        whCallTaskMapper.updateById(patch);
+        return BaseResult.ofSuccess(whCallTaskMapper.selectById(task.getId()));
+    }
+
+    /**
+     * 当前登录用户，取不到时返回 null。
+     *
+     * @return 登录用户信息
+     */
+    private SecurityUserInfo currentUser() {
+        try {
+            return SecurityUtil.getUser();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Override
+    public BaseResult<WhCallTask> detail(Long id) {
+        return BaseResult.ofSuccess(whCallTaskMapper.selectById(id));
+    }
+
+    @Override
+    public BaseResult<List<WhCallTaskCustomer>> taskCustomers(Long taskId) {
+        LambdaQueryWrapper<WhCallTaskCustomer> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(WhCallTaskCustomer::getTaskId, taskId);
+        wrapper.eq(WhCallTaskCustomer::getDeleteFlag, 0);
+        return BaseResult.ofSuccess(whCallTaskCustomerMapper.selectList(wrapper));
+    }
+
+    @Override
+    public BaseResult<Integer> close(Long id) {
+        WhCallTask task = new WhCallTask();
+        task.setId(id);
+        task.setStatus("CLOSED");
+        return BaseResult.ofSuccess(whCallTaskMapper.updateById(task));
+    }
+
+    @Override
+    public BaseResult<Integer> reopen(Long id) {
+        WhCallTask task = new WhCallTask();
+        task.setId(id);
+        task.setStatus("PENDING");
+        return BaseResult.ofSuccess(whCallTaskMapper.updateById(task));
+    }
+
+    @Override
+    public BaseResult<Integer> delete(Long id) {
+        WhCallTask task = new WhCallTask();
+        task.setId(id);
+        task.setDeleteFlag(1);
+        return BaseResult.ofSuccess(whCallTaskMapper.updateById(task));
+    }
+}

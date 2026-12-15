@@ -1,0 +1,425 @@
+package com.huake.erp.wh.controller;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.huake.erp.common.tools.util.SecurityUtil;
+import com.huake.erp.model.base.response.BaseResult;
+import com.huake.erp.security.model.SecurityUserInfo;
+import com.huake.erp.wh.platform.WhPlatformFactory;
+import com.huake.erp.wh.platform.WhPlatformResolver;
+import com.huake.erp.wh.service.WhBillingService;
+import com.huake.erp.wh.service.WhRestrictedPhoneService;
+import com.huake.erp.wh.support.WhPhoneUtil;
+import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
+import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
+import com.huake.erp.wh.dao.mapper.WhConfigMapper;
+import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
+import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
+import com.huake.erp.wh.entity.WhCallRecord;
+import com.huake.erp.wh.entity.WhCallTaskCustomer;
+import com.huake.erp.wh.entity.WhPhoneAuth;
+import com.huake.erp.wh.entity.WhRestrictedPhone;
+import com.huake.erp.wh.entity.WhTranscript;
+import com.huake.erp.wh.platform.WhCallPlatform;
+import io.swagger.annotations.Api;
+import io.swagger.annotations.ApiOperation;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import javax.annotation.Resource;
+import java.math.BigDecimal;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 外呼发起与通话过程控制 Controller
+ * 覆盖需求 F1（多端外呼发起）、F3（档案内直呼）、F9（公共外呼）
+ *
+ * @author mcf
+ * @since 2026-11-14
+ */
+@RestController
+@RequestMapping("/wh/call")
+@Api(tags = "外呼-呼叫控制")
+public class WhCallController {
+
+    private static final String STATUS_DIALING = "DIALING";
+
+    private static final String STATUS_CONNECTED = "CONNECTED";
+
+    private static final String STATUS_NO_ANSWER = "NO_ANSWER";
+
+    @Resource
+    private WhCallRecordMapper whCallRecordMapper;
+
+    @Resource
+    private WhPhoneAuthMapper whPhoneAuthMapper;
+
+    @Resource
+    private WhConfigMapper whConfigMapper;
+
+    @Resource
+    private WhTranscriptMapper whTranscriptMapper;
+
+    @Resource
+    private WhCallTaskCustomerMapper whCallTaskCustomerMapper;
+
+    @Resource
+    private WhPlatformFactory whPlatformFactory;
+
+    @Resource
+    private WhPlatformResolver whPlatformResolver;
+
+    @Resource
+    private WhBillingService whBillingService;
+
+    @Resource
+    private WhRestrictedPhoneService whRestrictedPhoneService;
+
+    @PostMapping("/start")
+    @ApiOperation("发起外呼（回拨式，先呼坐席再转呼客户）")
+    public BaseResult<Map<String, Object>> start(@RequestBody Map<String, Object> body) {
+        SecurityUserInfo user = currentUser();
+        if (user == null) {
+            return BaseResult.ofFail(4600, "登录状态已失效，请重新登录后再发起外呼");
+        }
+        Long userId = user.getUserId();
+
+        // 校验电话授权（需求 F7：仅被授权员工可发起外呼）
+        WhPhoneAuth auth = null;
+        if (userId != null) {
+            LambdaQueryWrapper<WhPhoneAuth> authWrapper = new LambdaQueryWrapper<>();
+            authWrapper.eq(WhPhoneAuth::getUserId, userId)
+                    .eq(WhPhoneAuth::getAuthStatus, 1)
+                    .eq(WhPhoneAuth::getDeleteFlag, 0)
+                    .last("limit 1");
+            auth = whPhoneAuthMapper.selectOne(authWrapper);
+        }
+        if (auth == null) {
+            return BaseResult.ofFail(4600, "当前账号未获外呼电话授权，请先在【外呼管理-电话授权】中开通");
+        }
+
+        // 资金校验：仅在拨号入口拦截欠费超额；通话中途不做任何余额判断，不会因余额不足断线
+        Long dialTenantId = whPlatformResolver.currentTenantId();
+        String arrearsBlock = dialTenantId == null ? null : whBillingService.checkDialable(dialTenantId);
+        if (arrearsBlock != null) {
+            return BaseResult.ofFail(4600, arrearsBlock);
+        }
+
+        String rawPhone = str(body.get("calleePhone"));
+        if (rawPhone == null || rawPhone.trim().isEmpty()) {
+            return BaseResult.ofFail(4600, "被叫号码不能为空");
+        }
+        // 号码格式校验：脏数据不再落库为 INVALID 记录
+        String calleePhone = normalizePhone(rawPhone);
+        if (calleePhone == null) {
+            return BaseResult.ofFail(4600, "呼叫号码格式不正确，请输入 11 位手机号或带区号的固话/400 号码");
+        }
+
+        // 受限电话校验：BLOCK 直接拒绝；WARN 需坐席二次确认（forceRestricted=true）后才放行
+        WhRestrictedPhone restricted = whRestrictedPhoneService.findActiveByPhone(calleePhone);
+        if (restricted != null) {
+            Map<String, Object> strategy = whRestrictedPhoneService.strategyInfo();
+            boolean block = "BLOCK".equals(strategy.get("strategy"));
+            boolean force = body.get("forceRestricted") != null
+                    && Boolean.parseBoolean(body.get("forceRestricted").toString());
+            if (block || !force) {
+                String reason = restricted.getRestrictReason();
+                String message = "该号码已在受限电话名单（" + WhPhoneUtil.mask(calleePhone) + "）"
+                        + (reason == null || reason.trim().isEmpty() ? "" : "，原因：" + reason)
+                        + (block
+                        ? "；当前策略为「直接拦截」，如需外呼请先在受限电话中解除限制"
+                        : "；当前策略为「提醒后可强制拨」，确认继续将强制发起外呼");
+                return BaseResult.ofFail(block ? 4605 : 4604, message);
+            }
+        }
+
+        Date now = new Date();
+        WhCallRecord record = new WhCallRecord();
+        record.setCallNo("WH" + new SimpleDateFormat("yyyyMMddHHmmss").format(now) + String.format("%03d", (int) (Math.random() * 1000)));
+        record.setCallTime(now);
+        record.setCallerUserId(userId);
+        record.setCallerUserName(user.getRealName());
+        record.setCallerPhone(auth.getDisplayPhone());
+        record.setCallerOrgId(user.getOrgId());
+        record.setCalleeName(str(body.get("calleeName")));
+        record.setCalleePhone(calleePhone);
+        record.setTargetCompany(str(body.get("targetCompany")));
+        record.setTargetType(body.get("targetType") == null ? "OTHER" : str(body.get("targetType")));
+        record.setTargetId(toLong(body.get("targetId")));
+        record.setDurationSec(0);
+        record.setFee(BigDecimal.ZERO);
+        record.setStatus(STATUS_DIALING);
+        record.setRemark("回拨式外呼：平台先呼叫坐席 " + auth.getDisplayPhone() + "，接听后转呼客户 " + calleePhone);
+        WhCallPlatform platform = whPlatformFactory.current();
+        record.setPlatformType(platform.type());
+        whCallRecordMapper.insert(record);
+
+        // 通过线路平台发起呼叫（联调模式直接受理，真实线路失败时落失败状态并提示原因）
+        WhCallPlatform.DialRequest dialRequest = new WhCallPlatform.DialRequest();
+        dialRequest.setCallNo(record.getCallNo());
+        dialRequest.setRecordId(record.getId());
+        dialRequest.setCallerPhone(auth.getDisplayPhone());
+        dialRequest.setCalleePhone(calleePhone);
+        dialRequest.setRecordingPrompt(recordingPromptEnabled() ? "本通话将被录音，用于服务质量与事实核对" : "");
+        WhCallPlatform.DialResult dialResult = platform.dial(dialRequest);
+        if (!dialResult.isAccepted()) {
+            record.setStatus("INVALID");
+            record.setRemark("外呼平台呼叫失败：" + dialResult.getMessage());
+            whCallRecordMapper.updateById(record);
+            return BaseResult.ofFail(4600, "外呼平台呼叫失败：" + dialResult.getMessage());
+        }
+        record.setPlatformCallId(dialResult.getPlatformCallId());
+        whCallRecordMapper.updateById(record);
+
+        // 若来自外呼任务名单，回写名单拨打状态
+        Long taskCustomerId = toLong(body.get("taskCustomerId"));
+        if (taskCustomerId != null) {
+            WhCallTaskCustomer customer = whCallTaskCustomerMapper.selectById(taskCustomerId);
+            if (customer != null) {
+                customer.setDialStatus(STATUS_DIALING);
+                customer.setCallRecordId(record.getId());
+                whCallTaskCustomerMapper.updateById(customer);
+            }
+        }
+
+        Map<String, Object> result = new HashMap<>(8);
+        result.put("callId", record.getId());
+        result.put("callNo", record.getCallNo());
+        result.put("displayPhone", auth.getDisplayPhone());
+        result.put("calleePhone", calleePhone);
+        result.put("status", record.getStatus());
+        result.put("recordingPrompt", recordingPromptEnabled() ? "本通话将被录音，用于服务质量与事实核对" : "");
+        result.put("platformType", platform.type());
+        result.put("platformCallId", dialResult.getPlatformCallId());
+        result.put("realCall", platform.configured() && !"MOCK".equals(platform.type()));
+        result.put("platformMessage", dialResult.getMessage());
+        return BaseResult.ofSuccess(result);
+    }
+
+    @GetMapping("/platform")
+    @ApiOperation("当前外呼线路平台状态（联调/真实线路、配置是否完整）")
+    public BaseResult<Map<String, Object>> platform() {
+        return BaseResult.ofSuccess(whPlatformFactory.status());
+    }
+
+    @PostMapping("/end/{callId}")
+    @ApiOperation("结束通话（坐席手动挂断/模拟平台回调）")
+    public BaseResult<WhCallRecord> end(@PathVariable Long callId, @RequestBody(required = false) Map<String, Object> body) {
+        WhCallRecord record = whCallRecordMapper.selectById(callId);
+        if (record == null) {
+            return BaseResult.ofFail(4600, "通话记录不存在");
+        }
+        Map<String, Object> params = body == null ? new HashMap<>() : body;
+        // 兼容第三方/平台回调的 duration 与前端使用的 durationSec 两种写法
+        Object durationObj = params.get("durationSec") == null ? params.get("duration") : params.get("durationSec");
+        Integer durationSec = durationObj == null ? 0 : Integer.parseInt(durationObj.toString().trim());
+        String status = params.get("status") == null ? (durationSec > 0 ? STATUS_CONNECTED : STATUS_NO_ANSWER) : str(params.get("status"));
+        record.setDurationSec(durationSec);
+        record.setStatus(status);
+        record.setCallEndTime(new Date());
+        String recordingUrl = str(params.get("recordingUrl"));
+        if (recordingUrl != null && !recordingUrl.isEmpty()) {
+            record.setRecordingUrl(recordingUrl);
+        }
+        Long billingTenantId = record.getTenantId() != null ? record.getTenantId() : whPlatformResolver.currentTenantId();
+        record.setFee(whBillingService.charge(record, durationSec, billingTenantId, record.getCallerOrgId()));
+        // 录音保存期：优先使用该通电话已设置的档位，未设置时按全局配置
+        int retentionMonths = record.getRetentionMonths() == null
+                ? Integer.parseInt(configValue("recording.retention.months", "6"))
+                : record.getRetentionMonths();
+        record.setRecordingExpire(plusMonths(new Date(), retentionMonths));
+        whCallRecordMapper.updateById(record);
+
+        // 真实线路：通知平台侧释放通话；联调模式默认直接返回成功
+        if (record.getPlatformCallId() != null && record.getPlatformType() != null
+                && !"MOCK".equals(record.getPlatformType())) {
+            WhCallPlatform platform = whPlatformFactory.current();
+            if (platform.type().equals(record.getPlatformType())) {
+                platform.hangup(record.getPlatformCallId());
+            }
+        }
+
+        // 同步任务名单状态
+        if (record.getCallerUserId() != null) {
+            LambdaQueryWrapper<WhCallTaskCustomer> cw = new LambdaQueryWrapper<>();
+            cw.eq(WhCallTaskCustomer::getCallRecordId, record.getId()).eq(WhCallTaskCustomer::getDeleteFlag, 0);
+            List<WhCallTaskCustomer> customers = whCallTaskCustomerMapper.selectList(cw);
+            for (WhCallTaskCustomer c : customers) {
+                c.setDialStatus(status);
+                whCallTaskCustomerMapper.updateById(c);
+            }
+        }
+        return BaseResult.ofSuccess(record);
+    }
+
+    @PostMapping("/cdr-callback")
+    @ApiOperation("外呼平台 CDR 回调（平台侧推送通话结果与录音）")
+    public BaseResult<String> cdrCallback(@RequestBody Map<String, Object> body) {
+        Long callId = toLong(body.get("callId"));
+        if (callId == null) {
+            String callNo = str(body.get("callNo"));
+            if (callNo != null) {
+                LambdaQueryWrapper<WhCallRecord> w = new LambdaQueryWrapper<>();
+                w.eq(WhCallRecord::getCallNo, callNo).last("limit 1");
+                WhCallRecord r = whCallRecordMapper.selectOne(w);
+                if (r != null) {
+                    callId = r.getId();
+                }
+            }
+        }
+        if (callId == null) {
+            String platformCallId = str(body.get("platformCallId"));
+            if (platformCallId != null) {
+                LambdaQueryWrapper<WhCallRecord> w = new LambdaQueryWrapper<>();
+                w.eq(WhCallRecord::getPlatformCallId, platformCallId).last("limit 1");
+                WhCallRecord r = whCallRecordMapper.selectOne(w);
+                if (r != null) {
+                    callId = r.getId();
+                }
+            }
+        }
+        if (callId == null) {
+            return BaseResult.ofFail(4600, "无法匹配通话记录");
+        }
+        WhCallRecord record = whCallRecordMapper.selectById(callId);
+        if (record == null) {
+            return BaseResult.ofFail(4600, "通话记录不存在");
+        }
+        Object cdrDuration = body.get("durationSec") == null ? body.get("duration") : body.get("durationSec");
+        record.setDurationSec(cdrDuration == null ? 0 : Integer.parseInt(cdrDuration.toString().trim()));
+        record.setStatus(str(body.get("status")) == null ? STATUS_CONNECTED : str(body.get("status")));
+        record.setRecordingUrl(str(body.get("recordingUrl")));
+        record.setCallEndTime(new Date());
+        Long billingTenantId = record.getTenantId() != null ? record.getTenantId() : whPlatformResolver.currentTenantId();
+        record.setFee(whBillingService.charge(record,
+                record.getDurationSec() == null ? 0 : record.getDurationSec(),
+                billingTenantId, record.getCallerOrgId()));
+        int retentionMonths = record.getRetentionMonths() == null
+                ? Integer.parseInt(configValue("recording.retention.months", "6"))
+                : record.getRetentionMonths();
+        record.setRecordingExpire(plusMonths(new Date(), retentionMonths));
+        whCallRecordMapper.updateById(record);
+
+        // 生成转写占位记录，交由 ASR 异步回填
+        LambdaQueryWrapper<WhTranscript> tw = new LambdaQueryWrapper<>();
+        tw.eq(WhTranscript::getCallRecordId, callId).eq(WhTranscript::getDeleteFlag, 0);
+        WhTranscript transcript = whTranscriptMapper.selectOne(tw);
+        if (transcript == null) {
+            transcript = new WhTranscript();
+            transcript.setCallRecordId(callId);
+            transcript.setStatus("PENDING");
+            transcript.setDeleteFlag(0);
+            whTranscriptMapper.insert(transcript);
+        }
+        return BaseResult.ofSuccess("接收成功");
+    }
+
+    @GetMapping("/context/{callId}")
+    @ApiOperation("通话中同屏上下文（档案信息 + 历史通话）")
+    public BaseResult<Map<String, Object>> context(@PathVariable Long callId) {
+        WhCallRecord record = whCallRecordMapper.selectById(callId);
+        if (record == null) {
+            return BaseResult.ofFail(4600, "通话记录不存在");
+        }
+        Map<String, Object> result = new HashMap<>(8);
+        result.put("call", record);
+
+        // 同档案历史通话（需求 F1：通话中同屏查看该对象档案与历史记录）
+        LambdaQueryWrapper<WhCallRecord> history = new LambdaQueryWrapper<>();
+        history.eq(WhCallRecord::getDeleteFlag, 0);
+        if (record.getTargetId() != null) {
+            history.eq(WhCallRecord::getTargetId, record.getTargetId());
+        } else {
+            history.eq(WhCallRecord::getCalleePhone, record.getCalleePhone());
+        }
+        history.ne(WhCallRecord::getId, callId).orderByDesc(WhCallRecord::getCallTime).last("limit 10");
+        result.put("history", whCallRecordMapper.selectList(history));
+
+        LambdaQueryWrapper<WhTranscript> tw = new LambdaQueryWrapper<>();
+        tw.eq(WhTranscript::getCallRecordId, callId).eq(WhTranscript::getDeleteFlag, 0);
+        result.put("transcript", whTranscriptMapper.selectOne(tw));
+        result.put("recordingPrompt", recordingPromptEnabled() ? "本通话将被录音，用于服务质量与事实核对" : "");
+        return BaseResult.ofSuccess(result);
+    }
+
+    private SecurityUserInfo currentUser() {
+        try {
+            return SecurityUtil.getUser();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private boolean recordingPromptEnabled() {
+        return "true".equalsIgnoreCase(configValue("recording.prompt.enabled", "true"));
+    }
+
+    private String configValue(String key, String defaultValue) {
+        return whPlatformResolver.config(key, defaultValue);
+    }
+
+    private BigDecimal calcFee(int durationSec) {
+        // 计费口径：按配置的每分钟单价计费，不足一分钟按一分钟（需求 F2 话费统一结算）
+        BigDecimal perMinute;
+        try {
+            perMinute = new BigDecimal(configValue("call.fee.per.minute", "0.15").trim());
+        } catch (NumberFormatException e) {
+            perMinute = new BigDecimal("0.15");
+        }
+        int minutes = durationSec <= 0 ? 0 : (durationSec + 59) / 60;
+        return new BigDecimal(minutes).multiply(perMinute);
+    }
+
+    private Date plusMonths(Date date, int months) {
+        java.util.Calendar calendar = java.util.Calendar.getInstance();
+        calendar.setTime(date);
+        calendar.add(java.util.Calendar.MONTH, months);
+        return calendar.getTime();
+    }
+
+    /**
+     * 号码标准化并校验：去空格/横线/括号，去 +86 前缀；仅接受手机号、固话（0 开头）与 400/800 号码。
+     * 校验不通过返回 null，调用方直接拒绝，不产生通话记录。
+     */
+    private String normalizePhone(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String p = raw.replaceAll("[\\s\\-()（）]", "");
+        if (p.startsWith("+86")) {
+            p = p.substring(3);
+        } else if (p.startsWith("0086")) {
+            p = p.substring(4);
+        } else if (p.length() == 13 && p.startsWith("86")) {
+            p = p.substring(2);
+        }
+        if (p.matches("^1[3-9]\\d{9}$")) {
+            return p;
+        }
+        if (p.matches("^0\\d{9,11}$")) {
+            return p;
+        }
+        if (p.matches("^[48]00\\d{7}$")) {
+            return p;
+        }
+        return null;
+    }
+
+    private String str(Object value) {
+        return value == null ? null : value.toString();
+    }
+
+    private Long toLong(Object value) {
+        if (value == null || value.toString().trim().isEmpty()) {
+            return null;
+        }
+        return Long.parseLong(value.toString());
+    }
+}

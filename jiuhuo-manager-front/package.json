@@ -1,0 +1,63 @@
+{
+  "name": "jiuhuo",
+  "version": "1.0",
+  "description": "久火ERP多租户运营管理系统",
+  "author": "齐鹿软件",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build:dev": "node --max_old_space_size=4096 node_modules/vite/bin/vite.js build --mode dev",
+    "build:prod": "node --max_old_space_size=4096 node_modules/vite/bin/vite.js build"
+  },
+  "repository": {
+    "type": "git",
+    "url": ""
+  },
+  "dependencies": {
+    "@claviska/jquery-minicolors": "^2.3.6",
+    "@element-plus/icons-vue": "1.1.4",
+    "@vueuse/core": "8.5.0",
+    "ali-oss": "^6.20.0",
+    "axios": "0.26.1",
+    "bpmn-js": "^11.0.1",
+    "bpmn-js-properties-panel": "^1.11.2",
+    "bpmn-moddle": "^8.0.1",
+    "camunda-bpmn-moddle": "^7.0.1",
+    "canvg": "^3.0.10",
+    "dayjs": "^1.11.6",
+    "decimal.js": "^10.6.0",
+    "echarts": "5.3.2",
+    "element-plus": "2.3.1",
+    "file-saver": "2.0.5",
+    "fuse.js": "6.5.3",
+    "html2canvas": "^1.4.1",
+    "js-base64": "^3.7.5",
+    "js-cookie": "3.0.1",
+    "jsbarcode": "^3.11.5",
+    "jsencrypt": "3.2.1",
+    "jspdf": "^2.5.1",
+    "nprogress": "0.2.0",
+    "pinia": "2.0.14",
+    "sortablejs": "^1.15.0",
+    "spark-md5": "^3.0.2",
+    "vue": "3.2.37",
+    "vue-router": "4.0.14",
+    "wangeditor": "^4.7.15"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "3.2.0",
+    "@vue/compiler-sfc": "3.2.36",
+    "eslint": "^8.34.0",
+    "eslint-config-standard": "^17.0.0",
+    "eslint-plugin-import": "^2.27.5",
+    "eslint-plugin-n": "^15.6.1",
+    "eslint-plugin-promise": "^6.1.1",
+    "eslint-plugin-vue": "^9.9.0",
+    "sass": "1.52.1",
+    "unplugin-auto-import": "0.8.5",
+    "vite": "3.2.7",
+    "vite-plugin-compression": "0.5.1",
+    "vite-plugin-svg-icons": "2.0.1",
+    "vite-plugin-vue-setup-extend": "0.4.0"
+  }
+}

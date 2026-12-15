@@ -1,0 +1,16 @@
+target/
+logs/
+*.log
+.idea/
+*.iml
+.vscode/
+*.class
+.DS_Store
+# 本地联调配置（含测试库口令，不入库）
+src/main/resources/application-local.yml
+# 回归产物与脚本缓存
+api_test_result.json
+__pycache__/
+*.pyc
+# 手工导入的通话录音（本地运行产物，目录可用 recording.storage.dir 调整）
+data/

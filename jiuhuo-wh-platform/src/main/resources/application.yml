@@ -1,0 +1,71 @@
+server:
+  port: 9997
+  servlet:
+    context-path: /api
+
+spring:
+  application:
+    name: jiuhuo-wh-platform
+  profiles:
+    active: ${WH_PROFILE:local}
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://10.0.0.100:3306/jh-wh?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&rewriteBatchedStatements=true
+    username: ${WH_DB_USER:wh_platform}
+    password: ${WH_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+  redis:
+    host: 127.0.0.1
+    port: 6379
+    database: 0
+    password:
+    timeout: 30s
+    lettuce:
+      pool:
+        max-active: 8
+        max-idle: 8
+        min-idle: 0
+  jackson:
+    time-zone: GMT+8
+  servlet:
+    multipart:
+      # 手工导入的通话录音常见 3~20MB，默认 1MB 会导致上传直接失败
+      max-file-size: 30MB
+      max-request-size: 32MB
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: assign_id
+      logic-delete-field: deleteFlag
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+# 与 ERP 共享的登录会话缓存前缀，改这里即可切换 Redis 命名空间
+wh:
+  auth:
+    redis-key-prefix: "jh_erp:ten:access_user:"
+    # 免登录访问的路径
+    exclude-paths:
+      - /actuator/**
+      - /error
+      - /wh/open/**
+  # ERP 主数据接口地址；库完全独立后由它提供客户/供应商/物流/部门/员工数据
+  # 留空则回退为本地库直查（仅本地联调使用）
+  erp:
+    base-url: ${WH_ERP_BASE_URL:}
+
+logging:
+  level:
+    root: info
+    com.huake.erp.wh: info
+    com.huake.erp.wh.dao.mapper: info
+  file:
+    name: logs/wh-platform.log

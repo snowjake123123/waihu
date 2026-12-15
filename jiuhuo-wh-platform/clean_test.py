@@ -1,0 +1,15 @@
+import pymysql
+conn = pymysql.connect(host='10.0.0.100', port=3306, user='wh_platform', password='Wh@2025#platform', database='jh-wh', charset='utf8mb4', autocommit=True)
+cur = conn.cursor()
+cur.execute("DELETE FROM wh_billing_usage WHERE call_no LIKE 'WHTEST%'")
+print('usage deleted', cur.rowcount)
+cur.execute("DELETE FROM wh_arrears WHERE call_no LIKE 'WHTEST%'")
+print('arrears deleted', cur.rowcount)
+cur.execute("DELETE FROM wh_call_record WHERE call_no LIKE 'WHTEST%'")
+print('records deleted', cur.rowcount)
+cur.execute("UPDATE wh_phone_auth SET month_fee = GREATEST(month_fee - 0.75, 0), month_call_count = GREATEST(month_call_count - 2, 0) WHERE user_name='聂宇' AND delete_flag=0")
+print('auth fee rollback', cur.rowcount)
+cur.execute("SELECT tenant_name, balance, credit_limit, arrears_amount, status FROM wh_tenant_account")
+for r in cur.fetchall():
+    print('account', r)
+conn.close()

@@ -1,0 +1,41 @@
+登录 code=200 tenantId=None
+[PASS] options 返回线路商/计费模式/账单状态 | providers=['TENCENT_TCCC', 'ALI_CCC', 'GENERIC_HTTP', 'MOCK'] modes=['MINUTE', 'SEAT', 'MONTHLY', 'MINUTE_SEAT']
+[PASS] current 聂宇租户命中腾讯云应用 | provider=TENCENT_TCCC appId=1600173700 account=默认腾讯云账号（升级迁移）
+[PASS] current 密钥已脱敏 | secret=******
+[PASS] current 返回 org 级/租户级绑定信息 | bound=True orgId=0
+[PASS] overview 返回账号/应用/坐席/用量/账单指标 | accounts=1 apps=1 period=2026-11 calls=3
+[PASS] account/page 分页返回 | total=1
+[PASS] account/page 按线路商过滤 | count=1
+[PASS] account/page 按名称模糊查询 | count=1
+[PASS] account/save 新增阿里云账号 | id=2123687400661684226
+[PASS] account/save 编辑账号（密钥留空不覆盖） | 操作成功
+[PASS] account/save 校验必填（应失败） | 线路商和账号名称不能为空
+[PASS] app/save 创建租户级应用 | id=2123687401185972225 provider=ALI_CCC
+[PASS] app/save 同租户同组织唯一性校验 | 该租户/组织已绑定应用，请先解绑或编辑原应用
+[PASS] app/save 账号总坐席上限校验 | 超过该云账号总坐席上限（2），当前已分配 2
+[PASS] app/save 已用坐席>配额校验 | 已用坐席不能超过坐席上限
+[PASS] app/page 分页返回 | total=2
+[PASS] rule/page 分页返回 | total=2
+[PASS] rule/save 新增 MINUTE_SEAT 规则 | id=2123687402100330498 mode=MINUTE_SEAT
+[PASS] rule/save 非法计费模式校验 | 计费模式只支持 MINUTE / SEAT / MONTHLY / MINUTE_SEAT
+[PASS] rule/save 未传租户时回落当前登录租户 | tenantId=2111983603636174848
+[PASS] usage/page 分页返回 | total=3
+[PASS] usage/backfill 历史通话补落用量 | backfilled=0 scanned=1
+[PASS] usage/page 按租户+账期过滤 | total=2
+[FAIL] invoice/generate 测试租户出账 | id=None total=None
+[PASS] invoice/generate 聂宇租户出账（MINUTE 规则） | id=2123663997607170050 calls=2 minutes=0 total=0.0
+[PASS] invoice/generate 写入规则快照 | {"ruleId":2130000000000000402,"ruleName":"默认按分钟计费（升级迁移）","billingMode":"MINUTE","unitPrice":0.1500,"seatPrice":0.00,"mon
+[PASS] invoice/generate 账期格式校验 | 账期格式应为 yyyy-MM
+[PASS] invoice/page 分页返回 | total=2
+[PASS] invoice/page 按状态过滤 | count=1
+[PASS] invoice/pay 不存在的账单（应失败） | 账单不存在
+[PASS] 租户隔离：可可租户线路为 MOCK 且未绑定应用 | provider=MOCK bound=False
+[PASS] 租户隔离：可可租户可查询指定租户规则（平台方视角） | count=2
+[PASS] account/delete 有应用时应拒绝 | 该账号下还有应用，请先删除应用
+[PASS] app/delete 删除测试应用 | 操作成功
+[PASS] rule/delete 删除测试规则 | 操作成功
+[PASS] rule/delete 清理回落规则 | 操作成功
+[PASS] account/delete 删除测试账号 | 操作成功
+
+==== 平台接口回归：36/37 通过 ====
+失败项：invoice/generate 测试租户出账
