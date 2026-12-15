@@ -8,7 +8,7 @@ for port in (33060, 33062, 33061, 6035):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(4)
     try:
-        s.connect(("10.0.0.10", port))
+        s.connect(("<erp-db-host>", port))
         print("  [OPEN] %s" % port)
     except Exception as e:
         print("  [CLOSED] %s -> %s" % (port, str(e)[:60]))
@@ -17,7 +17,7 @@ for port in (33060, 33062, 33061, 6035):
 
 print("=== erp-test 权限提升尝试 ===")
 try:
-    c = pymysql.connect(host="10.0.0.10", port=6033, user="erp-test", password="QLtest@2025",
+    c = pymysql.connect(host="<erp-db-host>", port=6033, user="erp-test", password="<erp-db-password>",
                         connect_timeout=10, autocommit=True)
     cur = c.cursor()
     try:

@@ -1,5 +1,5 @@
 import pymysql
-conn = pymysql.connect(host='10.0.0.100', port=3306, user='wh_platform', password='Wh@2025#platform', database='jh-wh', charset='utf8mb4', autocommit=True)
+conn = pymysql.connect(host='<db-host>', port=3306, user='wh_platform', password='<db-password>', database='jh-wh', charset='utf8mb4', autocommit=True)
 cur = conn.cursor()
 sql = """UPDATE wh_phone_auth a
 JOIN (SELECT org_id, MAX(org_name) n FROM wh_phone_auth WHERE org_name<>'' AND org_id>0 AND delete_flag=0 GROUP BY org_id) t

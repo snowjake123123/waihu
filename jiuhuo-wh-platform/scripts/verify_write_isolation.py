@@ -2,8 +2,8 @@
 """写隔离验证：回归跑完后，审计表应只在新库增长"""
 import pymysql
 
-src = pymysql.connect(host="10.0.0.10", port=6033, user="erp-test", password="QLtest@2025", database="jh-erp-tmp3", connect_timeout=10, charset="utf8mb4")
-dst = pymysql.connect(host="10.0.0.100", port=3306, user="wh_platform", password="Wh@2025#platform", database="jh-wh", connect_timeout=10, charset="utf8mb4")
+src = pymysql.connect(host="<erp-db-host>", port=6033, user="erp-test", password="<erp-db-password>", database="jh-erp-tmp3", connect_timeout=10, charset="utf8mb4")
+dst = pymysql.connect(host="<db-host>", port=3306, user="wh_platform", password="<db-password>", database="jh-wh", connect_timeout=10, charset="utf8mb4")
 sc, dc = src.cursor(), dst.cursor()
 
 print("%-24s %10s %10s" % ("表", "ERP库(旧)", "jh-wh(新)"))

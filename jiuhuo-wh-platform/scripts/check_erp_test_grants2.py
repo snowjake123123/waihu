@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import pymysql
 
-c = pymysql.connect(host="10.0.0.10", port=6033, user="erp-test", password="QLtest@2025",
+c = pymysql.connect(host="<erp-db-host>", port=6033, user="erp-test", password="<erp-db-password>",
                     connect_timeout=8, charset="utf8mb4")
 cur = c.cursor()
 cur.execute("SELECT CURRENT_USER(), VERSION()")

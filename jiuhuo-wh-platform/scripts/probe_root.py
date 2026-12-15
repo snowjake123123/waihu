@@ -3,8 +3,8 @@ import pymysql
 
 for port in (6033, 3306):
     try:
-        conn = pymysql.connect(host="10.0.0.10", port=port, user="root",
-                               password="QL@2025#mysql", connect_timeout=8)
+        conn = pymysql.connect(host="<erp-db-host>", port=port, user="root",
+                               password="<mysql-root-password>", connect_timeout=8)
         cur = conn.cursor()
         cur.execute("SELECT CURRENT_USER(), VERSION()")
         u, v = cur.fetchone()

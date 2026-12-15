@@ -2,9 +2,11 @@ package com.huake.erp.wh.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.huake.erp.model.base.response.BaseResult;
+import com.huake.erp.wh.auth.WhAdminGuard;
 import com.huake.erp.wh.dao.mapper.WhConfigMapper;
 import com.huake.erp.wh.entity.WhConfig;
 import com.huake.erp.wh.platform.WhPlatformResolver;
+import com.huake.erp.wh.support.WhSecretMask;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import org.springframework.web.bind.annotation.RestController;
@@ -37,8 +39,11 @@ public class WhConfigController {
     @Resource
     private WhPlatformResolver whPlatformResolver;
 
+    @Resource
+    private WhAdminGuard whAdminGuard;
+
     @GetMapping("/list")
-    @ApiOperation("配置列表（当前租户）")
+    @ApiOperation("配置列表（当前租户；非平台管理员对密钥类配置脱敏）")
     public BaseResult<List<WhConfig>> list() {
         Long tenantId = whPlatformResolver.currentTenantId();
         LambdaQueryWrapper<WhConfig> wrapper = new LambdaQueryWrapper<>();
@@ -46,7 +51,15 @@ public class WhConfigController {
             wrapper.eq(WhConfig::getTenantId, tenantId);
         }
         wrapper.orderByAsc(WhConfig::getConfigKey);
-        return BaseResult.ofSuccess(whConfigMapper.selectList(wrapper));
+        List<WhConfig> configs = whConfigMapper.selectList(wrapper);
+        if (!whAdminGuard.isPlatformAdmin()) {
+            for (WhConfig config : configs) {
+                if (WhSecretMask.isSensitiveKey(config.getConfigKey())) {
+                    config.setConfigValue(WhSecretMask.mask(config.getConfigValue()));
+                }
+            }
+        }
+        return BaseResult.ofSuccess(configs);
     }
 
     @PostMapping("/save")

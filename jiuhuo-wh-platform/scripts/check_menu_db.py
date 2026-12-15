@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import pymysql
-conn = pymysql.connect(host="10.0.0.10", port=6033, user="erp-test", password="QLtest@2025",
+conn = pymysql.connect(host="<erp-db-host>", port=6033, user="erp-test", password="<erp-db-password>",
                         database="jh-erp-tmp3", charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
 cur = conn.cursor()
 cur.execute("""SELECT menu_id, menu_name, parent_id, request_path, permission, delete_flag, menu_type, is_hidden

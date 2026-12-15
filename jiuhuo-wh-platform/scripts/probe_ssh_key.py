@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""用本机 SSH 私钥尝试登录 10.0.0.10"""
+"""用本机 SSH 私钥尝试登录 <erp-db-host>"""
 import os
 import paramiko
 
@@ -22,7 +22,7 @@ for user, key in attempts:
     c = paramiko.SSHClient()
     c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
-        c.connect("10.0.0.10", port=22, username=user, key_filename=key, timeout=10,
+        c.connect("<erp-db-host>", port=22, username=user, key_filename=key, timeout=10,
                   allow_agent=False, look_for_keys=False, banner_timeout=15)
         print("[OK] key=%s user=%s" % (os.path.basename(key), user))
         _, out, err = c.exec_command("hostname; whoami; command -v mysql || echo NO_MYSQL", timeout=20)

@@ -1,14 +1,31 @@
 # 本地联调配置示例
 # 用法：复制为 application-local.yml 后按需修改（该文件已在 .gitignore 中，不会提交）
+# 注意：不要把真实口令、内网 IP 写进本文件；统一通过环境变量注入
 
 spring:
   datasource:
-    url: jdbc:mysql://10.0.0.100:3306/jh-wh?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&rewriteBatchedStatements=true
-    username: <外呼平台库账号>
-    password: <外呼平台库密码>
+    url: jdbc:mysql://${WH_DB_HOST:127.0.0.1}:${WH_DB_PORT:3306}/${WH_DB_NAME:jh-wh}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&rewriteBatchedStatements=true
+    username: ${WH_DB_USER:wh_platform}
+    password: ${WH_DB_PASSWORD:}
+
+# 与 ERP 共用登录态时使用同一个 Redis
+#spring:
+#  redis:
+#    host: ${WH_REDIS_HOST:127.0.0.1}
+#    port: ${WH_REDIS_PORT:6379}
+#    database: ${WH_REDIS_DB:15}
+#    password: ${WH_REDIS_PASSWORD:}
 
 # 外呼平台读取 ERP 主数据（客户档案、员工、部门、组织、角色等）的接口地址
 # 统一走 ERP 开放接口 /wh/selector/*，透传登录令牌；外呼平台不直连 ERP 数据库
 wh:
   erp:
-    base-url: http://localhost:9999/api
+    base-url: ${WH_ERP_BASE_URL:http://127.0.0.1:9999/api}
+
+# 线路平台 CDR 回调签名密钥（生产必须配置，不要写死真实值）
+# 也可在 wh_config 表配置 callback.sign.secret，优先级高于这里
+#wh:
+#  open:
+#    callback:
+#      secret: ${WH_CALLBACK_SECRET:}
+#      required: ${WH_CALLBACK_SIGN_REQUIRED:false}

@@ -20,15 +20,15 @@ import sys
 
 import pymysql
 
-HOST = "10.0.0.10"
+HOST = "<erp-db-host>"
 PORT = 6033
 TARGET_DB = "jiuhuo_wh"
 SOURCE_DB = "jh-erp-tmp3"
 
 # ProxySQL 只转发已登记账号：wh_platform 需运维登记后可用，erp-test 已登记
 CANDIDATES = [
-    ("wh_platform", "Wh@2025#platform"),
-    ("erp-test", "QLtest@2025"),
+    ("wh_platform", "<db-password>"),
+    ("erp-test", "<erp-db-password>"),
 ]
 
 HERE = os.path.dirname(os.path.abspath(__file__))

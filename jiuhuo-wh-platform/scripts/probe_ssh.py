@@ -2,9 +2,9 @@
 """尝试 SSH 登录数据库服务器本机"""
 import paramiko
 
-HOST = "10.0.0.10"
+HOST = "<erp-db-host>"
 USER = "root"
-PWD = "QL@2025#mysql"
+PWD = "<mysql-root-password>"
 
 client = paramiko.SSHClient()
 client.set_missing_host_key_policy(paramiko.AutoAddPolicy())

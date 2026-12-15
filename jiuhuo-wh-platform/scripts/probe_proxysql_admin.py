@@ -3,18 +3,18 @@
 import pymysql
 
 targets = [
-    (6032, "admin", "QL@2025#mysql"),
+    (6032, "admin", "<mysql-root-password>"),
     (6032, "admin", "admin"),
-    (6032, "proxysql", "QL@2025#mysql"),
-    (6033, "admin", "QL@2025#mysql"),
-    (6034, "root", "QL@2025#mysql"),
-    (3307, "root", "QL@2025#mysql"),
-    (13306, "root", "QL@2025#mysql"),
-    (3308, "root", "QL@2025#mysql"),
+    (6032, "proxysql", "<mysql-root-password>"),
+    (6033, "admin", "<mysql-root-password>"),
+    (6034, "root", "<mysql-root-password>"),
+    (3307, "root", "<mysql-root-password>"),
+    (13306, "root", "<mysql-root-password>"),
+    (3308, "root", "<mysql-root-password>"),
 ]
 for port, user, pwd in targets:
     try:
-        conn = pymysql.connect(host="10.0.0.10", port=port, user=user, password=pwd, connect_timeout=6)
+        conn = pymysql.connect(host="<erp-db-host>", port=port, user=user, password=pwd, connect_timeout=6)
         cur = conn.cursor()
         cur.execute("SELECT 1")
         print("[OK] port=%s user=%s pwd=%s" % (port, user, pwd))
