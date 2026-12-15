@@ -1,0 +1,24 @@
+{
+  "name": "jiuhuo-wh-platform-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "久火云呼前端（工作台端 + 管理端）",
+  "scripts": {
+    "dev": "vite --port 8083",
+    "build": "vite build",
+    "preview": "vite preview --port 8083"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "1.1.4",
+    "axios": "0.26.1",
+    "echarts": "5.3.2",
+    "element-plus": "2.1.8",
+    "vue": "3.2.37",
+    "vue-router": "4.0.14"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "2.3.3",
+    "sass": "1.52.1",
+    "vite": "2.9.14"
+  }
+}
