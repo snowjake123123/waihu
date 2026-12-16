@@ -227,15 +227,20 @@ public class WhCallController {
         Object durationObj = params.get("durationSec") == null ? params.get("duration") : params.get("durationSec");
         Integer durationSec = durationObj == null ? 0 : Integer.parseInt(durationObj.toString().trim());
         String status = params.get("status") == null ? (durationSec > 0 ? STATUS_CONNECTED : STATUS_NO_ANSWER) : str(params.get("status"));
-        record.setDurationSec(durationSec);
-        record.setStatus(status);
+        // 回调可能已先落最终结果：接通状态和时长只增不减，避免手动挂断把结果改回去
+        int existingDuration = record.getDurationSec() == null ? 0 : record.getDurationSec();
+        int finalDuration = Math.max(existingDuration, durationSec);
+        String finalStatus = STATUS_CONNECTED.equals(record.getStatus()) ? STATUS_CONNECTED : status;
+        record.setDurationSec(finalDuration);
+        record.setStatus(finalStatus);
         record.setCallEndTime(new Date());
         String recordingUrl = str(params.get("recordingUrl"));
         if (recordingUrl != null && !recordingUrl.isEmpty()) {
             record.setRecordingUrl(recordingUrl);
         }
         Long billingTenantId = record.getTenantId() != null ? record.getTenantId() : whPlatformResolver.currentTenantId();
-        record.setFee(whBillingService.charge(record, durationSec, billingTenantId, record.getCallerOrgId()));
+        // 只有接通才计费，按最终时长重算/补差
+        record.setFee(whBillingService.settle(record, finalStatus, finalDuration, billingTenantId, record.getCallerOrgId()));
         // 录音保存期：优先使用该通电话已设置的档位，未设置时按全局配置
         int retentionMonths = record.getRetentionMonths() == null
                 ? Integer.parseInt(configValue("recording.retention.months", "6"))
@@ -258,7 +263,7 @@ public class WhCallController {
             cw.eq(WhCallTaskCustomer::getCallRecordId, record.getId()).eq(WhCallTaskCustomer::getDeleteFlag, 0);
             List<WhCallTaskCustomer> customers = whCallTaskCustomerMapper.selectList(cw);
             for (WhCallTaskCustomer c : customers) {
-                c.setDialStatus(status);
+                c.setDialStatus(STATUS_CONNECTED.equals(finalStatus) ? "CONNECTED" : "UNREACHED");
                 whCallTaskCustomerMapper.updateById(c);
             }
         }

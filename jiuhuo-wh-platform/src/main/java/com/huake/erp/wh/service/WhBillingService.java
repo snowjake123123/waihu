@@ -1,6 +1,7 @@
 package com.huake.erp.wh.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.huake.erp.common.context.TenantIgnoreContext;
 import com.huake.erp.wh.dao.mapper.WhArrearsMapper;
 import com.huake.erp.wh.dao.mapper.WhBillingInvoiceMapper;
@@ -18,6 +19,7 @@ import com.huake.erp.wh.entity.WhPhoneAuth;
 import com.huake.erp.wh.entity.WhPlatformApp;
 import com.huake.erp.wh.entity.WhTenantAccount;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -98,7 +100,7 @@ public class WhBillingService {
     }
 
     /**
-     * 通话用量落账（按通话记录幂等，重复调用不会重复计费）。
+     * 通话用量落账（兼容入口，按通话记录当前状态判定是否计费）。
      *
      * @param record 通话记录
      * @param durationSec 通话时长（秒）
@@ -108,36 +110,92 @@ public class WhBillingService {
      */
     @Transactional(rollbackFor = Exception.class)
     public BigDecimal charge(WhCallRecord record, int durationSec, Long tenantId, Long orgId) {
+        return settle(record, record == null ? null : record.getStatus(), durationSec, tenantId, orgId);
+    }
+
+    /**
+     * 结算通话用量：只有 {@code CONNECTED} 才计费，按最终时长重算并补差。
+     *
+     * <p>同一通话只落一条用量（唯一键 call_record_id + delete_flag）。后到的回调如果带来更长时长，
+     * 会按同一条规则重新计算金额并只对差额补记，避免出现「时长改了金额没改」或重复计费。</p>
+     *
+     * @param record 通话记录
+     * @param finalStatus 合并后的最终状态
+     * @param durationSec 最终通话时长（秒）
+     * @param tenantId 租户
+     * @param orgId 组织
+     * @return 本条用量的最终金额
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public BigDecimal settle(WhCallRecord record, String finalStatus, int durationSec, Long tenantId, Long orgId) {
         if (record == null || record.getId() == null || tenantId == null) {
             return BigDecimal.ZERO;
         }
-        // 幂等：同一通话记录只落一条用量
+        boolean billable = "CONNECTED".equals(finalStatus);
+        int safeDuration = Math.max(durationSec, 0);
+        WhBillingRule rule = resolveRule(tenantId, orgId);
+        BigDecimal unitPrice = rule == null ? new BigDecimal("0.15") : nvl(rule.getUnitPrice());
+        String billingMode = rule == null ? MODE_MINUTE : modalOrDefault(rule.getBillingMode());
+        int billableMinutes = !billable || safeDuration <= 0 ? 0 : (safeDuration + 59) / 60;
+        BigDecimal amount = calculateAmount(rule, billingMode, unitPrice, billableMinutes);
+
         LambdaQueryWrapper<WhBillingUsage> existWrapper = new LambdaQueryWrapper<>();
         existWrapper.eq(WhBillingUsage::getCallRecordId, record.getId())
                 .eq(WhBillingUsage::getDeleteFlag, 0)
                 .last("limit 1");
         WhBillingUsage exist = whBillingUsageMapper.selectOne(existWrapper);
-        if (exist != null) {
-            return nvl(exist.getAmount());
-        }
-
-        WhBillingRule rule = resolveRule(tenantId, orgId);
-        BigDecimal unitPrice = rule == null ? new BigDecimal("0.15") : nvl(rule.getUnitPrice());
-        int billableMinutes = durationSec <= 0 ? 0 : (durationSec + 59) / 60;
-        String billingMode = rule == null ? MODE_MINUTE : modalOrDefault(rule.getBillingMode());
-        BigDecimal amount;
-        if (MODE_SEAT.equals(billingMode) || MODE_MONTHLY.equals(billingMode)) {
-            // 坐席/包月模式：通话不单独收费，费用在月度账单中按坐席或包月计
-            amount = BigDecimal.ZERO;
-        } else {
-            amount = new BigDecimal(billableMinutes).multiply(unitPrice);
-            if (rule != null && rule.getMinCharge() != null && amount.compareTo(BigDecimal.ZERO) > 0
-                    && amount.compareTo(rule.getMinCharge()) < 0) {
-                amount = rule.getMinCharge();
+        boolean created = false;
+        if (exist == null) {
+            WhBillingUsage usage = buildUsage(record, billableMinutes, billingMode, unitPrice, rule, amount,
+                    safeDuration, tenantId, orgId);
+            try {
+                whBillingUsageMapper.insert(usage);
+                exist = usage;
+                created = true;
+            } catch (DuplicateKeyException e) {
+                // 并发回调/补账已落用量，重新读取后按差额补记，绝不把已有金额覆盖成 0
+                exist = whBillingUsageMapper.selectOne(existWrapper);
+                if (exist == null) {
+                    log.warn("用量唯一键冲突但读取不到已有记录，保留通话原费用：callRecordId={}", record.getId());
+                    return nvl(record.getFee());
+                }
             }
         }
-        amount = amount.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal previousAmount = created ? BigDecimal.ZERO : nvl(exist.getAmount());
+        BigDecimal delta = amount.subtract(previousAmount);
+        if (!created && (delta.compareTo(BigDecimal.ZERO) != 0
+                || !equalsInt(exist.getDurationSec(), safeDuration)
+                || !equalsInt(exist.getBillableMinutes(), billableMinutes))) {
+            UpdateWrapper<WhBillingUsage> update = new UpdateWrapper<>();
+            update.eq("id", exist.getId())
+                    .set("duration_sec", safeDuration)
+                    .set("billable_minutes", billableMinutes)
+                    .set("billing_mode", billingMode)
+                    .set("unit_price", unitPrice)
+                    .set("seat_price", rule == null ? BigDecimal.ZERO : nvl(rule.getSeatPrice()))
+                    .set("amount", amount)
+                    .set("update_time", new Date());
+            whBillingUsageMapper.update(null, update);
+        }
 
+        updatePhoneAuthMonthFee(record, created, previousAmount, amount);
+        // 资金结算只处理正向金额；金额下调只回写用量，不做退款，避免把已核销余额打乱
+        if (delta.compareTo(BigDecimal.ZERO) > 0) {
+            try {
+                settleFunds(record, tenantId, orgId, delta, exist.getPeriod());
+            } catch (Exception e) {
+                log.warn("话费结算失败但不影响通话，callRecordId={} amount={} err={}", record.getId(), delta, e.getMessage());
+            }
+        } else if (delta.compareTo(BigDecimal.ZERO) < 0) {
+            log.info("通话用量金额下调，不退还已结算资金：callRecordId={} old={} new={}",
+                    record.getId(), previousAmount, amount);
+        }
+        return amount;
+    }
+
+    private WhBillingUsage buildUsage(WhCallRecord record, int billableMinutes, String billingMode,
+                                      BigDecimal unitPrice, WhBillingRule rule, BigDecimal amount,
+                                      int durationSec, Long tenantId, Long orgId) {
         WhBillingUsage usage = new WhBillingUsage();
         usage.setTenantId(tenantId);
         usage.setOrgId(orgId == null ? 0L : orgId);
@@ -156,36 +214,64 @@ public class WhBillingService {
         usage.setPeriod(periodOf(new Date()));
         usage.setCreateTime(new Date());
         usage.setDeleteFlag(0);
-        whBillingUsageMapper.insert(usage);
+        return usage;
+    }
 
-        // 同步授权表的本月话费（原有台账口径）：按 userId 定位，临时忽略租户过滤以兼容平台回调无登录态场景
-        if (record.getCallerUserId() != null && amount.compareTo(BigDecimal.ZERO) > 0) {
-            boolean ignoredBefore = TenantIgnoreContext.isIgnored();
-            try {
-                TenantIgnoreContext.setIgnore(true);
-                LambdaQueryWrapper<WhPhoneAuth> authWrapper = new LambdaQueryWrapper<>();
-                authWrapper.eq(WhPhoneAuth::getUserId, record.getCallerUserId())
-                        .eq(WhPhoneAuth::getDeleteFlag, 0)
-                        .last("limit 1");
-                WhPhoneAuth auth = whPhoneAuthMapper.selectOne(authWrapper);
-                if (auth != null) {
-                    BigDecimal monthFee = nvl(auth.getMonthFee()).add(amount);
-                    auth.setMonthFee(monthFee);
-                    auth.setMonthCallCount((auth.getMonthCallCount() == null ? 0 : auth.getMonthCallCount()) + 1);
-                    whPhoneAuthMapper.updateById(auth);
-                }
-            } finally {
-                TenantIgnoreContext.setIgnore(ignoredBefore);
-            }
+    private BigDecimal calculateAmount(WhBillingRule rule, String billingMode, BigDecimal unitPrice, int billableMinutes) {
+        if (MODE_SEAT.equals(billingMode) || MODE_MONTHLY.equals(billingMode)) {
+            // 坐席/包月模式：通话不单独收费，费用在月度账单中按坐席或包月计
+            return BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         }
+        BigDecimal amount = new BigDecimal(billableMinutes).multiply(unitPrice);
+        if (rule != null && rule.getMinCharge() != null && amount.compareTo(BigDecimal.ZERO) > 0
+                && amount.compareTo(rule.getMinCharge()) < 0) {
+            amount = rule.getMinCharge();
+        }
+        return amount.setScale(2, RoundingMode.HALF_UP);
+    }
 
-        // 资金结算：余额 → 欠费；余额不足只记账、绝不影响通话
+    /**
+     * 同步授权表本月话费：新增用量加全额，补差只加差额；金额从 0 变为正数时补记通话次数
+     */
+    private void updatePhoneAuthMonthFee(WhCallRecord record, boolean created,
+                                         BigDecimal previousAmount, BigDecimal amount) {
+        if (record.getCallerUserId() == null) {
+            return;
+        }
+        BigDecimal delta = amount.subtract(previousAmount);
+        if (created && amount.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        if (!created && delta.compareTo(BigDecimal.ZERO) == 0) {
+            return;
+        }
+        boolean ignoredBefore = TenantIgnoreContext.isIgnored();
         try {
-            settleFunds(record, tenantId, orgId, amount, usage.getPeriod());
-        } catch (Exception e) {
-            log.warn("话费结算失败但不影响通话，callRecordId={} amount={} err={}", record.getId(), amount, e.getMessage());
+            TenantIgnoreContext.setIgnore(true);
+            LambdaQueryWrapper<WhPhoneAuth> authWrapper = new LambdaQueryWrapper<>();
+            authWrapper.eq(WhPhoneAuth::getUserId, record.getCallerUserId())
+                    .eq(WhPhoneAuth::getDeleteFlag, 0)
+                    .last("limit 1");
+            WhPhoneAuth auth = whPhoneAuthMapper.selectOne(authWrapper);
+            if (auth == null) {
+                return;
+            }
+            BigDecimal monthFee = nvl(auth.getMonthFee()).add(delta);
+            if (monthFee.compareTo(BigDecimal.ZERO) < 0) {
+                monthFee = BigDecimal.ZERO;
+            }
+            auth.setMonthFee(monthFee);
+            if (amount.compareTo(BigDecimal.ZERO) > 0 && previousAmount.compareTo(BigDecimal.ZERO) <= 0) {
+                auth.setMonthCallCount((auth.getMonthCallCount() == null ? 0 : auth.getMonthCallCount()) + 1);
+            }
+            whPhoneAuthMapper.updateById(auth);
+        } finally {
+            TenantIgnoreContext.setIgnore(ignoredBefore);
         }
-        return amount;
+    }
+
+    private boolean equalsInt(Integer left, int right) {
+        return left != null && left == right;
     }
 
     /**
