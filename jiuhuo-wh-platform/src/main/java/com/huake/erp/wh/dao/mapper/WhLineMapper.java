@@ -1,0 +1,15 @@
+package com.huake.erp.wh.dao.mapper;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.huake.erp.wh.entity.WhLine;
+import org.apache.ibatis.annotations.Mapper;
+
+/**
+ * 线路档案 Mapper
+ *
+ * @author mcf
+ * @since 2026-12-16
+ */
+@Mapper
+public interface WhLineMapper extends BaseMapper<WhLine> {
+}

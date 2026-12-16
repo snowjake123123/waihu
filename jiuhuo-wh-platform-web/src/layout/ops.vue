@@ -72,7 +72,7 @@
 <script>
 import { ElMessage } from 'element-plus'
 import {
-  PieChart, OfficeBuilding, Cloudy, Grid, Iphone, PriceTag, List, Wallet, Setting, Monitor, UserFilled
+  PieChart, OfficeBuilding, Cloudy, Grid, Iphone, PriceTag, List, Wallet, Setting, Monitor, UserFilled, Connection
 } from '@element-plus/icons-vue'
 import request from '@/utils/request'
 import { setPlatformAdminFlag } from '@/utils/auth'
@@ -86,6 +86,7 @@ const OPS_MENUS = [
       { path: '/platform/overview', title: '运营概览', icon: PieChart, permKey: 'menu.platform.overview' },
       { path: '/platform/tenant', title: '租户管理', icon: OfficeBuilding, permKey: 'menu.platform.tenant' },
       { path: '/platform/account', title: '云账号与线路', icon: Cloudy, permKey: 'menu.platform.account' },
+      { path: '/platform/line', title: '线路管理', icon: Connection, permKey: 'menu.platform.line' },
       { path: '/platform/app', title: '应用与坐席分配', icon: Grid, permKey: 'menu.platform.app' },
       { path: '/platform/auth', title: '跨租户授权', icon: Iphone, permKey: 'menu.platform.auth' }
     ]

@@ -192,7 +192,17 @@ public class WhTenantLineHandler implements TenantLineHandler {
             "wh_role_access",
             "wh_role_access_user",
             // 角色菜单与按钮权限：同样跨租户配置，租户条件由业务代码显式传入
-            "wh_role_permission"
+            "wh_role_permission",
+            // 线路能力：平台运营端跨租户维护；健康/拨测表本身没有 tenant_id，
+            // 必须豁免否则租户插件会拼出非法 SQL。租户条件一律由业务代码显式过滤。
+            "wh_line",
+            "wh_line_number",
+            "wh_line_group",
+            "wh_line_health",
+            "wh_line_probe",
+            "wh_line_event",
+            "wh_line_rate",
+            "wh_line_bind"
     );
     @Override
     public Expression getTenantId() {

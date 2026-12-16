@@ -47,6 +47,10 @@ public class WhBillingRule {
     @TableField(value = "billing_mode")
     private String billingMode;
 
+    @ApiModelProperty(value = "计费切片步长（秒），一期 6")
+    @TableField(value = "bill_step_sec")
+    private Integer billStepSec;
+
     @ApiModelProperty(value = "元/分钟")
     @TableField(value = "unit_price")
     private BigDecimal unitPrice;
@@ -63,6 +67,10 @@ public class WhBillingRule {
     @TableField(value = "free_minutes")
     private Integer freeMinutes;
 
+    @ApiModelProperty(value = "最低计费时长（秒），仅接通话单")
+    @TableField(value = "min_bill_sec")
+    private Integer minBillSec;
+
     @ApiModelProperty(value = "单次最低消费")
     @TableField(value = "min_charge")
     private BigDecimal minCharge;
@@ -70,6 +78,10 @@ public class WhBillingRule {
     @ApiModelProperty(value = "出账周期")
     @TableField(value = "billing_cycle")
     private String billingCycle;
+
+    @ApiModelProperty(value = "跨时段：SPLIT分片/FIRST起始定档")
+    @TableField(value = "cross_period")
+    private String crossPeriod;
 
     @ApiModelProperty(value = "优先级，大者优先")
     @TableField(value = "priority")

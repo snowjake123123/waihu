@@ -7,6 +7,7 @@ import com.huake.erp.security.model.SecurityUserInfo;
 import com.huake.erp.wh.platform.WhPlatformFactory;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
+import com.huake.erp.wh.service.WhLineRoutingService;
 import com.huake.erp.wh.service.WhRestrictedPhoneService;
 import com.huake.erp.wh.support.WhPhoneUtil;
 import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
@@ -80,6 +81,9 @@ public class WhCallController {
     private WhBillingService whBillingService;
 
     @Resource
+    private WhLineRoutingService whLineRoutingService;
+
+    @Resource
     private WhRestrictedPhoneService whRestrictedPhoneService;
 
     @PostMapping("/start")
@@ -140,13 +144,35 @@ public class WhCallController {
             }
         }
 
+        // 线路选路：总开关 line.routing.enabled 默认 false，关闭时完全走原有解析
+        WhLineRoutingService.RouteResult route = null;
+        if (dialTenantId != null && whLineRoutingService.enabled(dialTenantId)) {
+            Long routeTaskId = toLong(body.get("taskId"));
+            Long routeTaskCustomerId = toLong(body.get("taskCustomerId"));
+            if (routeTaskId == null && routeTaskCustomerId != null) {
+                WhCallTaskCustomer taskCustomer = whCallTaskCustomerMapper.selectById(routeTaskCustomerId);
+                routeTaskId = taskCustomer == null ? null : taskCustomer.getTaskId();
+            }
+            try {
+                route = whLineRoutingService.resolve(dialTenantId, user.getOrgId(), userId,
+                        routeTaskId, toLong(body.get("lineId")));
+            } catch (IllegalStateException e) {
+                return BaseResult.ofFail(4606, e.getMessage());
+            }
+            if (route.getLine() != null && !route.isAvailable()) {
+                return BaseResult.ofFail(4606, route.getMessage());
+            }
+        }
+        String displayPhone = route != null && route.getLine() != null && route.getDefaultNumber() != null
+                ? route.getDefaultNumber() : auth.getDisplayPhone();
+
         Date now = new Date();
         WhCallRecord record = new WhCallRecord();
         record.setCallNo("WH" + new SimpleDateFormat("yyyyMMddHHmmss").format(now) + String.format("%03d", (int) (Math.random() * 1000)));
         record.setCallTime(now);
         record.setCallerUserId(userId);
         record.setCallerUserName(user.getRealName());
-        record.setCallerPhone(auth.getDisplayPhone());
+        record.setCallerPhone(displayPhone);
         record.setCallerOrgId(user.getOrgId());
         record.setCalleeName(str(body.get("calleeName")));
         record.setCalleePhone(calleePhone);
@@ -156,16 +182,21 @@ public class WhCallController {
         record.setDurationSec(0);
         record.setFee(BigDecimal.ZERO);
         record.setStatus(STATUS_DIALING);
-        record.setRemark("回拨式外呼：平台先呼叫坐席 " + auth.getDisplayPhone() + "，接听后转呼客户 " + calleePhone);
+        record.setRemark("回拨式外呼：平台先呼叫坐席 " + displayPhone + "，接听后转呼客户 " + calleePhone);
         WhCallPlatform platform = whPlatformFactory.current();
         record.setPlatformType(platform.type());
+        if (route != null && route.getLine() != null) {
+            record.setLineId(route.getLine().getId());
+            record.setLineCode(route.getLine().getLineCode());
+            record.setRouteMode(route.getRouteMode());
+        }
         whCallRecordMapper.insert(record);
 
         // 通过线路平台发起呼叫（联调模式直接受理，真实线路失败时落失败状态并提示原因）
         WhCallPlatform.DialRequest dialRequest = new WhCallPlatform.DialRequest();
         dialRequest.setCallNo(record.getCallNo());
         dialRequest.setRecordId(record.getId());
-        dialRequest.setCallerPhone(auth.getDisplayPhone());
+        dialRequest.setCallerPhone(displayPhone);
         dialRequest.setCalleePhone(calleePhone);
         dialRequest.setRecordingPrompt(recordingPromptEnabled() ? "本通话将被录音，用于服务质量与事实核对" : "");
         WhCallPlatform.DialResult dialResult = platform.dial(dialRequest);
@@ -192,7 +223,7 @@ public class WhCallController {
         Map<String, Object> result = new HashMap<>(8);
         result.put("callId", record.getId());
         result.put("callNo", record.getCallNo());
-        result.put("displayPhone", auth.getDisplayPhone());
+        result.put("displayPhone", displayPhone);
         result.put("calleePhone", calleePhone);
         result.put("status", record.getStatus());
         result.put("recordingPrompt", recordingPromptEnabled() ? "本通话将被录音，用于服务质量与事实核对" : "");
@@ -200,6 +231,13 @@ public class WhCallController {
         result.put("platformCallId", dialResult.getPlatformCallId());
         result.put("realCall", platform.configured() && !"MOCK".equals(platform.type()));
         result.put("platformMessage", dialResult.getMessage());
+        if (route != null && route.getLine() != null) {
+            result.put("lineId", String.valueOf(route.getLine().getId()));
+            result.put("lineCode", route.getLine().getLineCode());
+            result.put("lineState", route.getState());
+            result.put("routeMode", route.getRouteMode());
+            result.put("lineMessage", route.getMessage());
+        }
         return BaseResult.ofSuccess(result);
     }
 

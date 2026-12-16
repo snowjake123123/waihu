@@ -27,7 +27,7 @@
           v-if="!currentCall"
           type="primary"
           :loading="dialLoading"
-          :disabled="!authInfo.canCall"
+          :disabled="!authInfo.canCall || lineBlocked"
           @click="handleDial()"
         ><el-icon><Phone /></el-icon><span>发起外呼</span></el-button>
         <el-button
@@ -43,6 +43,37 @@
         <el-button v-if="currentCall && currentCall.id" @click="loadContext">
           <el-icon><Refresh /></el-icon><span>刷新状态</span>
         </el-button>
+      </div>
+    </section>
+
+    <!-- 线路状态条：工作台只展示可用性，不展示成本价 -->
+    <section v-if="lineInfo.list.length" class="line-strip" aria-label="线路状态">
+      <div class="line-strip-left">
+        <span class="line-strip-label">当前线路</span>
+        <span v-if="currentLine" class="line-state-dot" :class="'is-' + String(currentLine.state || 'UNKNOWN').toLowerCase()"></span>
+        <b v-if="currentLine">{{ currentLine.lineCode }} · {{ currentLine.lineName }}</b>
+        <span v-else class="line-strip-muted">未选择线路</span>
+        <el-tag v-if="currentLine" size="small" :type="lineStateTagType(currentLine.state)">{{ lineStateText(currentLine.state) }}</el-tag>
+        <span v-if="currentLine" class="line-strip-ext">外显 {{ currentLine.defaultNumber || authInfo.displayPhone || '待获取' }}</span>
+      </div>
+      <div class="line-strip-right">
+        <el-select
+          v-model="selectedLineId"
+          size="small"
+          style="width: 230px"
+          placeholder="选择线路"
+          :disabled="!lineInfo.routingEnabled"
+          @change="handleLineChange"
+        >
+          <el-option
+            v-for="l in selectableLines"
+            :key="l.id"
+            :label="l.lineCode + ' · ' + l.lineName + '（' + lineStateText(l.state) + '）'"
+            :value="l.id"
+          />
+        </el-select>
+        <span v-if="!lineInfo.routingEnabled" class="line-strip-muted">选路总开关未开启，线路仅展示</span>
+        <span v-else-if="lineBlocked" class="line-strip-warn">当前线路离线，已禁止发起外呼</span>
       </div>
     </section>
 
@@ -101,7 +132,11 @@
                   {{ platform.realCall ? '真实线路' : '联调模式' }} · {{ platform.type }}
                 </el-tag>
               </el-tooltip>
-              <el-tag v-if="authInfo.displayPhone" type="success" size="small">呼出号码 {{ authInfo.displayPhone }}</el-tag>
+              <el-tag v-if="currentLine" :type="lineStateTagType(currentLine.state)" size="small" class="platform-tag">
+                <el-icon><Connection /></el-icon>
+                线路 {{ currentLine.lineCode }} · {{ lineStateText(currentLine.state) }}
+              </el-tag>
+              <el-tag v-if="authInfo.displayPhone" type="success" size="small">呼出号码 {{ currentLine && currentLine.defaultNumber ? currentLine.defaultNumber : authInfo.displayPhone }}</el-tag>
               <el-tag v-else type="info" size="small">未获取授权信息</el-tag>
             </span>
           </div></template>
@@ -202,7 +237,7 @@
                   </div>
                 </div>
                 <div class="dial-actions">
-                  <el-button type="primary" :loading="dialLoading" :disabled="!authInfo.canCall" @click="handleDial()"><el-icon><Phone /></el-icon><span>发起外呼</span></el-button>
+                  <el-button type="primary" :loading="dialLoading" :disabled="!authInfo.canCall || lineBlocked" @click="handleDial()"><el-icon><Phone /></el-icon><span>发起外呼</span></el-button>
                   <el-tag v-if="!authInfo.canCall" type="danger" size="small">未授权，请联系行政管理员开通</el-tag>
                   <div v-if="lastCallError" class="dial-error">{{ lastCallError }}</div>
                 </div>
@@ -372,6 +407,7 @@ import {
   getWhSelectorArchivesAPI,
   getWhArchiveByPhoneAPI
 } from '@/api/wh'
+import { getMyLinesAPI, selectMyLineAPI } from '@/api/wh/line'
 import ContactPicker from './components/ContactPicker.vue'
 
 export default {
@@ -384,6 +420,9 @@ export default {
       authLoaded: false,
       authLoadFailed: false,
       platform: { type: 'MOCK', describe: '', realCall: false, configured: false },
+      // 线路状态：只展示可用性与外显，不展示成本
+      lineInfo: { routingEnabled: false, list: [] },
+      selectedLineId: '',
       dialForm: {
         calleePhone: '',
         calleeName: '',
@@ -477,6 +516,18 @@ export default {
       if (this.phoneMatchLoading) return true
       if (!this.phoneMatch) return false
       return this.phoneCandidates.length > 0 || this.phoneRecentCalls.length > 0
+    },
+    currentLine() {
+      return this.lineInfo.list.find(l => String(l.id) === String(this.selectedLineId))
+        || this.lineInfo.list.find(l => l.current)
+        || this.lineInfo.list[0]
+        || null
+    },
+    lineBlocked() {
+      return !!this.currentLine && this.currentLine.state === 'OFFLINE'
+    },
+    selectableLines() {
+      return this.lineInfo.list.filter(l => l.status === 1)
     }
   },
   watch: {
@@ -494,6 +545,7 @@ export default {
   created() {
     this.fillFromQuery()
     this.loadPlatform()
+    this.loadMyLines()
     this.loadArchives('')
     this.loadStats()
     this.loadPendingList()
@@ -511,6 +563,41 @@ export default {
       } catch (e) {
         // 平台状态接口不可用时保持默认联调模式
       }
+    },
+    // 线路状态：只读可用线路，不展示成本价
+    async loadMyLines() {
+      try {
+        const res = await getMyLinesAPI()
+        if (res.code === 200 && res.data) {
+          this.lineInfo = {
+            routingEnabled: !!res.data.routingEnabled,
+            list: res.data.lines || []
+          }
+          const current = this.lineInfo.list.find(l => l.current) || this.lineInfo.list[0]
+          this.selectedLineId = current ? String(current.id) : ''
+        }
+      } catch (e) {
+        // 线路接口不可用时保持空状态，不影响原有拨号
+      }
+    },
+    async handleLineChange(lineId) {
+      try {
+        const res = await selectMyLineAPI({ lineId })
+        if (res.code === 200) {
+          this.$message.success('已切换当前线路')
+          await this.loadMyLines()
+        }
+      } catch (e) {
+        this.selectedLineId = this.currentLine ? String(this.currentLine.id) : ''
+      }
+    },
+    lineStateText(v) {
+      const map = { HEALTHY: '健康', DEGRADED: '降级', OFFLINE: '离线', UNKNOWN: '未探测', RECOVERING: '恢复中' }
+      return map[v] || '未探测'
+    },
+    lineStateTagType(v) {
+      const map = { HEALTHY: 'success', DEGRADED: 'warning', OFFLINE: 'danger', RECOVERING: 'warning' }
+      return map[v] || 'info'
     },
     // 从档案页「拨打」入口带入参数：/wh/workbench?targetType=CUSTOMER&targetId=..&phone=..&name=..&company=..
     fillFromQuery() {
@@ -787,6 +874,10 @@ export default {
       this.dialFromList(this.pendingList[0])
     },
     async handleDial(row, forceRestricted) {
+      if (this.lineBlocked) {
+        this.$message.error('当前线路 ' + (this.currentLine.lineCode || '') + ' 已离线，请切换线路后再发起外呼')
+        return
+      }
       if (!this.authInfo.canCall) {
         const message = this.authLoadFailed
           ? '坐席授权状态获取失败，请刷新页面重试'
@@ -819,6 +910,7 @@ export default {
           targetType: this.dialForm.targetType,
           targetId: this.dialForm.targetId || null,
           taskCustomerId: row ? row.id : null,
+          lineId: this.lineInfo.routingEnabled && this.currentLine ? this.currentLine.id : null,
           forceRestricted: forceRestricted === true
         }
         const res = await startCallAPI(payload)
@@ -1922,5 +2014,41 @@ export default {
     flex-direction: column;
   }
 }
+.line-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--wh-border-light, #e4e7ec);
+  border-radius: 8px;
+  background: #fbfcfe;
+  font-size: 12px;
+}
+.line-strip-left,
+.line-strip-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.line-strip-label { color: #667085; }
+.line-strip-ext { color: #475467; }
+.line-strip-muted { color: #98a2b3; }
+.line-strip-warn { color: #d92d20; }
+.line-state-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #98a2b3;
+}
+.line-state-dot.is-healthy { background: #22c55e; }
+.line-state-dot.is-degraded,
+.line-state-dot.is-recovering { background: #f59e0b; }
+.line-state-dot.is-offline { background: #ef4444; }
+
   @import "../wh-ui.scss";
 </style>

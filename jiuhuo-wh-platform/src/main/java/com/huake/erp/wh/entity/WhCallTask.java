@@ -29,6 +29,10 @@ public class WhCallTask extends BaseModel {
     private Long ownerUserId;
     private String ownerUserName;
     private Long ownerOrgId;
+    /** 任务指定线路 */
+    private Long lineId;
+    /** 任务指定主备组 */
+    private Long lineGroupId;
     private Date planTime;
     private String status;
     private String remark;
