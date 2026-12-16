@@ -23,9 +23,10 @@ wh:
     base-url: ${WH_ERP_BASE_URL:http://127.0.0.1:9999/api}
 
 # 线路平台 CDR 回调签名密钥（生产必须配置，不要写死真实值）
-# 也可在 wh_config 表配置 callback.sign.secret，优先级高于这里
+# 也可在 wh_config 的全局行（tenant_id=0）配置 callback.sign.secret，优先级高于这里
+# required 默认 true：未配置密钥时回调会被 503 拒绝，避免伪造回调入库/计费
 #wh:
 #  open:
 #    callback:
 #      secret: ${WH_CALLBACK_SECRET:}
-#      required: ${WH_CALLBACK_SIGN_REQUIRED:false}
+#      required: ${WH_CALLBACK_SIGN_REQUIRED:true}

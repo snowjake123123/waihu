@@ -3,6 +3,7 @@ package com.huake.erp.wh.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.huake.erp.model.base.response.BaseResult;
 import com.huake.erp.wh.auth.WhAdminGuard;
+import com.huake.erp.wh.auth.WhCallbackSignatureVerifier;
 import com.huake.erp.wh.dao.mapper.WhConfigMapper;
 import com.huake.erp.wh.entity.WhConfig;
 import com.huake.erp.wh.platform.WhPlatformResolver;
@@ -42,6 +43,9 @@ public class WhConfigController {
     @Resource
     private WhAdminGuard whAdminGuard;
 
+    @Resource
+    private WhCallbackSignatureVerifier whCallbackSignatureVerifier;
+
     @GetMapping("/list")
     @ApiOperation("配置列表（当前租户；非平台管理员对密钥类配置脱敏）")
     public BaseResult<List<WhConfig>> list() {
@@ -63,10 +67,30 @@ public class WhConfigController {
     }
 
     @PostMapping("/save")
-    @ApiOperation("保存配置（按 configKey + 当前租户新增或更新）")
+    @ApiOperation("保存配置（按 configKey + 当前租户新增或更新；回调签名配置仅平台管理员可写全局）")
     public BaseResult<WhConfig> save(@RequestBody WhConfig config) {
+        if (config == null || !hasText(config.getConfigKey())) {
+            return BaseResult.ofFail(400, "配置键不能为空");
+        }
+        String configKey = config.getConfigKey().trim();
+        config.setConfigKey(configKey);
+        // 列表接口返回的是脱敏值，直接回写会把 ****** 存进库
+        if (config.getConfigValue() != null && config.getConfigValue().contains("****")) {
+            return BaseResult.ofFail(4600, "配置值疑似脱敏占位，请填写真实值");
+        }
+        boolean callbackSignKey = configKey.startsWith("callback.sign.");
+        if (callbackSignKey) {
+            // 回调密钥/开关只允许平台管理员写全局行，禁止租户级覆盖
+            if (!whAdminGuard.isPlatformAdmin()) {
+                return BaseResult.ofFail(403, "回调签名配置仅平台管理员可修改");
+            }
+            if ("callback.sign.secret".equals(configKey) && !hasText(config.getConfigValue())) {
+                return BaseResult.ofFail(4600, "回调签名密钥不能为空");
+            }
+            config.setTenantId(0L);
+        }
         Long tenantId = whPlatformResolver.currentTenantId();
-        if (tenantId != null && tenantId > 0) {
+        if (!callbackSignKey && tenantId != null && tenantId > 0) {
             config.setTenantId(tenantId);
         }
         config.setUpdatedTime(new Date());
@@ -87,6 +111,13 @@ public class WhConfigController {
         } else {
             whConfigMapper.updateById(config);
         }
+        if (callbackSignKey) {
+            whCallbackSignatureVerifier.clearCache();
+        }
         return BaseResult.ofSuccess(config);
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.trim().isEmpty();
     }
 }

@@ -61,12 +61,17 @@ wh:
   # 线路平台 CDR 开放回调
   open:
     callback:
-      # 回调签名密钥；也可在 wh_config 里配置 callback.sign.secret（优先级更高）
+      # 回调签名密钥；也可在 wh_config 的全局行（tenant_id=0）配置 callback.sign.secret（优先级更高）
       secret: ${WH_CALLBACK_SECRET:}
-      # true=未配置密钥时拒绝无签名回调（生产建议开启）
-      required: ${WH_CALLBACK_SIGN_REQUIRED:false}
+      # true=未配置密钥时拒绝回调；默认开启，防止伪造回调入库/计费
+      required: ${WH_CALLBACK_SIGN_REQUIRED:true}
       # 回调时间戳允许偏差（毫秒）
       tolerance-ms: 300000
+      # 密钥/开关本地缓存秒数，DB 故障时回退环境变量
+      config-cache-seconds: 60
+      # nonce 重放去重窗口（分钟），Redis 不可用时降级为仅时间戳校验
+      nonce-cache-minutes: 5
+      nonce-key-prefix: "wh:cb:nonce:"
   call:
     # 僵尸通话收口任务间隔与首次延迟（毫秒）
     stale-scan-interval-ms: 600000

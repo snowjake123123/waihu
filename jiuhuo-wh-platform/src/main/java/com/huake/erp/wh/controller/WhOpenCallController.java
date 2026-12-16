@@ -8,6 +8,8 @@ import com.huake.erp.wh.service.WhCallCdrService;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,9 +24,9 @@ import java.util.Map;
  * <p>线路平台没有 ERP 登录态，回调统一走 {@code /wh/open/**} 白名单；
  * 同时保留历史地址 {@code /wh/call/cdr-callback}，避免已配置的线路需要改地址。</p>
  *
- * <p>安全约束：请求体按原始字符串读取以便做 HMAC 签名校验，校验通过后再解析 JSON；
- * 未配置签名密钥时按兼容模式放行并打印告警，生产可通过
- * {@code callback.sign.required=true} 强制拒绝无签名请求。</p>
+ * <p>安全与重试语义：请求体按原始字符串读取以便做 HMAC 签名校验；签名失败返回 401，
+ * 密钥未配置返回 503（可重试），报文错误返回 400/422。线路侧通常对非 2xx 响应重试，
+ * 因此临时性失败（DB/配置未就绪）不会再被 200 静默吞掉。</p>
  *
  * @author mcf
  * @since 2026-12-15
@@ -42,15 +44,16 @@ public class WhOpenCallController {
 
     @PostMapping({"/wh/open/call/cdr-callback", "/wh/call/cdr-callback"})
     @ApiOperation("线路平台 CDR 回调（开放路径，签名校验 + 幂等）")
-    public BaseResult<Map<String, Object>> cdrCallback(HttpServletRequest request,
-                                                       @RequestBody(required = false) String rawBody) {
+    public ResponseEntity<BaseResult<Map<String, Object>>> cdrCallback(HttpServletRequest request,
+                                                                       @RequestBody(required = false) String rawBody) {
         if (rawBody == null || rawBody.trim().isEmpty()) {
-            return BaseResult.ofFail(400, "回调报文不能为空");
+            return ResponseEntity.badRequest().body(BaseResult.ofFail(400, "回调报文不能为空"));
         }
         WhCallbackSignatureVerifier.Result verification = whCallbackSignatureVerifier.verify(request, rawBody);
         if (!verification.isAccepted()) {
             log.warn("CDR 回调签名校验未通过：uri={}, reason={}", request.getRequestURI(), verification.getMessage());
-            return BaseResult.ofFail(401, verification.getMessage());
+            return ResponseEntity.status(verification.getHttpStatus())
+                    .body(BaseResult.ofFail(verification.getHttpStatus(), verification.getMessage()));
         }
         if (!verification.isVerified()) {
             log.warn("CDR 回调未配置签名密钥，已按兼容模式放行：uri={}", request.getRequestURI());
@@ -59,16 +62,21 @@ public class WhOpenCallController {
         try {
             JSONObject json = JSON.parseObject(rawBody);
             if (json == null) {
-                return BaseResult.ofFail(400, "回调报文不是合法 JSON");
+                return ResponseEntity.badRequest().body(BaseResult.ofFail(400, "回调报文不是合法 JSON"));
             }
             body = json;
         } catch (Exception e) {
-            return BaseResult.ofFail(400, "回调报文不是合法 JSON");
+            return ResponseEntity.badRequest().body(BaseResult.ofFail(400, "回调报文不是合法 JSON"));
         }
         try {
-            return BaseResult.ofSuccess(whCallCdrService.handleCallback(body));
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            return BaseResult.ofFail(4600, e.getMessage());
+            return ResponseEntity.ok(BaseResult.ofSuccess(whCallCdrService.handleCallback(body)));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                    .body(BaseResult.ofFail(422, e.getMessage()));
+        } catch (IllegalStateException e) {
+            // 并发冲突/租户信息缺失等可恢复问题，返回 409 让线路侧重试
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(BaseResult.ofFail(409, e.getMessage()));
         }
     }
 }
