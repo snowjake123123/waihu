@@ -6,6 +6,9 @@
         <el-tag :type="routingEnabled ? 'success' : 'info'" effect="plain">
           选路总开关：{{ routingEnabled ? '已开启' : '已关闭' }}
         </el-tag>
+        <el-tag effect="plain">
+          计费切片：{{ options.billingStep || 6 }} 秒{{ options.billingStep === 60 ? '（回退口径）' : '' }}
+        </el-tag>
         <el-button plain @click="refreshAll"><el-icon><Refresh /></el-icon><span>刷新</span></el-button>
         <el-button type="primary" v-perm="'btn.platform.line.add'" @click="openCreate">
           <el-icon><Plus /></el-icon><span>新增线路</span>
@@ -103,6 +106,8 @@
             <el-button link type="primary">更多<el-icon><ArrowDown /></el-icon></el-button>
             <template #dropdown>
               <el-dropdown-menu>
+                <el-dropdown-item command="probeHttp">HTTP 拨测</el-dropdown-item>
+                <el-dropdown-item command="testCall" v-if="options.testCallEnabled">试呼拨测</el-dropdown-item>
                 <el-dropdown-item command="group">主备组</el-dropdown-item>
                 <el-dropdown-item command="rate">费率</el-dropdown-item>
                 <el-dropdown-item command="bind">绑定</el-dropdown-item>
@@ -887,6 +892,46 @@ export default {
         this.loadHealth()
       }
     },
+    async probeHttp(row) {
+      const res = await probeLineAPI({ lineIds: [row.id], probeType: 'HTTP' })
+      if (res.code === 200) {
+        const result = (res.data && res.data.results && res.data.results[0]) || {}
+        if (result.result === 'SUCCESS') {
+          this.$message.success('HTTP 拨测成功，耗时 ' + (result.rttMs || 0) + 'ms')
+        } else {
+          this.$message.error('HTTP 拨测失败：' + (result.errorMsg || result.errorCode || '未知原因'))
+        }
+        this.loadData()
+        this.loadHealth()
+      }
+    },
+    async testCall(row) {
+      let phone
+      try {
+        const prompt = await this.$prompt('请输入试呼号码（会产生真实通话费用）', '试呼拨测', {
+          confirmButtonText: '发起试呼',
+          cancelButtonText: '取消',
+          inputPattern: /^1[3-9]\d{9}$/,
+          inputErrorMessage: '请输入正确的手机号'
+        })
+        phone = prompt.value
+      } catch (e) {
+        return
+      }
+      const res = await probeLineAPI({ lineIds: [row.id], probeType: 'TEST_CALL', testPhone: phone })
+      if (res.code === 200) {
+        const result = (res.data && res.data.results && res.data.results[0]) || {}
+        if (result.disabled) {
+          this.$message.warning(result.errorMsg || '试呼拨测未开启')
+        } else if (result.result === 'SUCCESS') {
+          this.$message.success('试呼已受理，结果单独记录，不影响健康判定')
+        } else {
+          this.$message.error('试呼失败：' + (result.errorMsg || result.errorCode || '未知原因'))
+        }
+        this.loadData()
+        this.loadHealth()
+      }
+    },
     async toggleStatus(row) {
       const target = row.status === 1 ? 0 : 1
       try {
@@ -914,6 +959,8 @@ export default {
       if (cmd === 'bind') this.openBind(row)
       if (cmd === 'toggle') this.toggleStatus(row)
       if (cmd === 'delete') this.remove(row)
+      if (cmd === 'probeHttp') this.probeHttp(row)
+      if (cmd === 'testCall') this.testCall(row)
     },
     async openDetail(row) {
       this.detailVisible = true

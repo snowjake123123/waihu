@@ -7,14 +7,18 @@ import com.huake.erp.wh.dao.mapper.WhLineEventMapper;
 import com.huake.erp.wh.dao.mapper.WhLineGroupMapper;
 import com.huake.erp.wh.dao.mapper.WhLineHealthMapper;
 import com.huake.erp.wh.dao.mapper.WhLineMapper;
+import com.huake.erp.wh.dao.mapper.WhLineNumberMapper;
 import com.huake.erp.wh.dao.mapper.WhLineProbeMapper;
 import com.huake.erp.wh.dao.mapper.WhPlatformAccountMapper;
 import com.huake.erp.wh.entity.WhLine;
 import com.huake.erp.wh.entity.WhLineEvent;
 import com.huake.erp.wh.entity.WhLineGroup;
 import com.huake.erp.wh.entity.WhLineHealth;
+import com.huake.erp.wh.entity.WhLineNumber;
 import com.huake.erp.wh.entity.WhLineProbe;
 import com.huake.erp.wh.entity.WhPlatformAccount;
+import com.huake.erp.wh.platform.WhCallPlatform;
+import com.huake.erp.wh.platform.WhPlatformFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -31,6 +35,7 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
 import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -99,6 +104,15 @@ public class WhLineHealthService {
 
     @Resource
     private WhPlatformAccountMapper whPlatformAccountMapper;
+
+    @Resource
+    private WhLineNumberMapper whLineNumberMapper;
+
+    @Resource
+    private WhLineSettings whLineSettings;
+
+    @Resource
+    private WhPlatformFactory whPlatformFactory;
 
     @Resource
     private WhLineSwitchService whLineSwitchService;
@@ -198,9 +212,22 @@ public class WhLineHealthService {
             return result;
         }
         String type = normalizeProbeType(probeType);
+        boolean testCall = "TEST_CALL".equals(type);
+        if (testCall && (whLineSettings == null || !whLineSettings.testCallEnabled())) {
+            // 开关关闭时直接返回禁用，不落拨测、不改健康
+            result.put("lineId", String.valueOf(line.getId()));
+            result.put("lineCode", line.getLineCode());
+            result.put("probeType", type);
+            result.put("result", RESULT_FAIL);
+            result.put("errorCode", "TEST_CALL_DISABLED");
+            result.put("errorMsg", "试呼拨测未开启（line.probe.testCall.enabled=false）");
+            result.put("disabled", true);
+            result.put("healthAffected", false);
+            return result;
+        }
         ProbeOutcome outcome;
-        if ("TEST_CALL".equals(type)) {
-            outcome = runTestCall(testPhone);
+        if (testCall) {
+            outcome = runTestCall(line, testPhone);
         } else if ("HTTP".equals(type)) {
             outcome = runHttp(line);
         } else {
@@ -225,7 +252,8 @@ public class WhLineHealthService {
         probe.setDeleteFlag(0);
         whLineProbeMapper.insert(probe);
 
-        WhLineHealth health = applyProbeResult(line, probe, now);
+        // 试呼只做独立记录，不参与常规 TCP/HTTP 健康状态机
+        WhLineHealth health = testCall ? snapshot(line.getId()) : applyProbeResult(line, probe, now);
 
         result.put("lineId", String.valueOf(line.getId()));
         result.put("lineCode", line.getLineCode());
@@ -238,6 +266,8 @@ public class WhLineHealthService {
         result.put("errorMsg", probe.getErrorMsg());
         result.put("state", health.getState());
         result.put("failRate", health.getFailRate());
+        result.put("testCall", testCall);
+        result.put("healthAffected", !testCall);
         return result;
     }
 
@@ -430,6 +460,8 @@ public class WhLineHealthService {
     public List<WhLineProbe> recentProbes(Long lineId, int limit) {
         LambdaQueryWrapper<WhLineProbe> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(WhLineProbe::getLineId, lineId)
+                // 试呼是独立验证手段，不参与常规健康窗口
+                .ne(WhLineProbe::getProbeType, "TEST_CALL")
                 .orderByDesc(WhLineProbe::getProbeTime)
                 .orderByDesc(WhLineProbe::getId)
                 .last("limit " + Math.max(1, limit));
@@ -514,11 +546,18 @@ public class WhLineHealthService {
             connection.setRequestMethod("GET");
             connection.setInstanceFollowRedirects(true);
             int code = connection.getResponseCode();
-            if (code < 500) {
-                outcome.success = true;
-            } else {
+            if (code < 200 || code >= 300) {
                 outcome.errorCode = "HTTP_" + code;
-                outcome.errorMsg = "HTTP 服务端错误：" + code;
+                outcome.errorMsg = "HTTP 状态异常：" + code;
+            } else {
+                String body = new String(connection.getInputStream().readNBytes(65536), StandardCharsets.UTF_8);
+                BizCheck biz = checkBusinessCode(body);
+                if (biz.success) {
+                    outcome.success = true;
+                } else {
+                    outcome.errorCode = biz.code;
+                    outcome.errorMsg = biz.message;
+                }
             }
         } catch (SocketTimeoutException e) {
             outcome.errorCode = "TIMEOUT";
@@ -538,14 +577,140 @@ public class WhLineHealthService {
         return outcome;
     }
 
-    private ProbeOutcome runTestCall(String testPhone) {
-        // 试呼拨测会产生真实通话费用，一期默认关闭，仅保留接口语义
-        ProbeOutcome outcome = ProbeOutcome.fail("TEST_CALL_DISABLED",
-                "试呼拨测默认关闭（line.probe.testCall.enabled=false），一期请使用 TCP/HTTP 拨测", null);
-        if (testPhone == null || testPhone.trim().isEmpty()) {
-            outcome.errorMsg = "试呼拨测需要提供测试号码";
+    /**
+     * 业务码判定：HTTP 200 只代表网关可达，仍需校验响应 JSON 的业务码。
+     *
+     * <p>兼容 code/bizCode/retCode/returnCode/errorCode/errCode/resultCode，
+     * 0/200/SUCCESS/OK 视为成功；40001 等异常码直接判失败。</p>
+     */
+    private BizCheck checkBusinessCode(String body) {
+        if (body == null || body.trim().isEmpty()) {
+            return BizCheck.ok();
         }
-        return outcome;
+        JSONObject json;
+        try {
+            json = JSON.parseObject(body);
+        } catch (Exception e) {
+            // 非 JSON（如健康检查页）按 HTTP 可达处理
+            return BizCheck.ok();
+        }
+        if (json == null) {
+            return BizCheck.ok();
+        }
+        if (json.containsKey("success")) {
+            Object success = json.get("success");
+            if (success instanceof Boolean && !((Boolean) success)) {
+                return BizCheck.fail("BIZ_FAIL", "业务返回 success=false");
+            }
+            if (success != null && !(success instanceof Boolean)
+                    && !isSuccessCode(String.valueOf(success))) {
+                return BizCheck.fail("BIZ_FAIL", "业务返回 success=" + success);
+            }
+        }
+        String[] keys = {"code", "bizCode", "retCode", "returnCode", "errorCode", "errCode", "resultCode"};
+        for (String key : keys) {
+            if (!json.containsKey(key)) {
+                continue;
+            }
+            Object value = json.get(key);
+            if (value == null) {
+                continue;
+            }
+            String text = String.valueOf(value).trim();
+            if (isSuccessCode(text)) {
+                return BizCheck.ok();
+            }
+            String message = firstText(json.getString("msg"), json.getString("message"));
+            return BizCheck.fail("BIZ_" + text,
+                    "业务码异常：" + text + (message == null ? "" : "（" + message + "）"));
+        }
+        return BizCheck.ok();
+    }
+
+    private boolean isSuccessCode(String value) {
+        if (value == null) {
+            return true;
+        }
+        String text = value.trim();
+        return "0".equals(text) || "200".equals(text)
+                || "SUCCESS".equalsIgnoreCase(text) || "OK".equalsIgnoreCase(text)
+                || "TRUE".equalsIgnoreCase(text);
+    }
+
+    /**
+     * 业务码判定结果。
+     */
+    private static class BizCheck {
+        private boolean success;
+        private String code;
+        private String message;
+
+        private static BizCheck ok() {
+            BizCheck result = new BizCheck();
+            result.success = true;
+            return result;
+        }
+
+        private static BizCheck fail(String code, String message) {
+            BizCheck result = new BizCheck();
+            result.success = false;
+            result.code = code;
+            result.message = message;
+            return result;
+        }
+    }
+
+    private ProbeOutcome runTestCall(WhLine line, String testPhone) {
+        if (testPhone == null || testPhone.trim().isEmpty()) {
+            return ProbeOutcome.fail("TEST_CALL_NO_PHONE", "试呼拨测需要提供测试号码", null);
+        }
+        String callerPhone = defaultNumber(line.getId());
+        if (callerPhone == null || callerPhone.trim().isEmpty()) {
+            return ProbeOutcome.fail("TEST_CALL_NO_CALLER",
+                    "线路未配置默认外显号码，无法发起试呼", testPhone);
+        }
+        WhCallPlatform platform = whPlatformFactory == null ? null : whPlatformFactory.current();
+        if (platform == null || !platform.configured()) {
+            return ProbeOutcome.fail("TEST_CALL_NOT_CONFIGURED",
+                    "当前线路平台未配置，无法发起真实试呼", testPhone);
+        }
+        long start = System.currentTimeMillis();
+        try {
+            WhCallPlatform.DialRequest request = new WhCallPlatform.DialRequest();
+            request.setCallNo("TC" + new SimpleDateFormat("yyyyMMddHHmmssSSS").format(new Date()));
+            request.setCallerPhone(callerPhone.trim());
+            request.setCalleePhone(testPhone.trim());
+            request.setRecordingPrompt("线路拨测试呼");
+            WhCallPlatform.DialResult dialResult = platform.dial(request);
+            ProbeOutcome outcome = new ProbeOutcome();
+            outcome.target = testPhone.trim();
+            outcome.rttMs = (int) (System.currentTimeMillis() - start);
+            if (dialResult != null && dialResult.isAccepted()) {
+                outcome.success = true;
+            } else {
+                outcome.errorCode = "TEST_CALL_REJECTED";
+                outcome.errorMsg = dialResult == null || dialResult.getMessage() == null
+                        ? "试呼被平台拒绝" : dialResult.getMessage();
+            }
+            return outcome;
+        } catch (Exception e) {
+            ProbeOutcome outcome = ProbeOutcome.fail("TEST_CALL_ERROR",
+                    "试呼异常：" + e.getMessage(), testPhone.trim());
+            outcome.rttMs = (int) (System.currentTimeMillis() - start);
+            return outcome;
+        }
+    }
+
+    private String defaultNumber(Long lineId) {
+        LambdaQueryWrapper<WhLineNumber> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(WhLineNumber::getLineId, lineId)
+                .eq(WhLineNumber::getStatus, 1)
+                .eq(WhLineNumber::getDeleteFlag, 0)
+                .orderByDesc(WhLineNumber::getIsDefault)
+                .orderByAsc(WhLineNumber::getId)
+                .last("limit 1");
+        WhLineNumber number = whLineNumberMapper.selectOne(wrapper);
+        return number == null ? null : number.getPhoneNo();
     }
 
     private Target resolveTarget(WhLine line) {
