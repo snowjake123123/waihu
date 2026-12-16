@@ -69,7 +69,10 @@ public class WhOpenCallController {
             return ResponseEntity.badRequest().body(BaseResult.ofFail(400, "回调报文不是合法 JSON"));
         }
         try {
-            return ResponseEntity.ok(BaseResult.ofSuccess(whCallCdrService.handleCallback(body)));
+            Map<String, Object> result = whCallCdrService.handleCallback(body);
+            // 业务成功后再确认 nonce；失败/冲突时不消费，线路可原样重试
+            whCallbackSignatureVerifier.confirmNonce(verification);
+            return ResponseEntity.ok(BaseResult.ofSuccess(result));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
                     .body(BaseResult.ofFail(422, e.getMessage()));

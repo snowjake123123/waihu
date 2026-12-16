@@ -24,8 +24,9 @@ import java.time.Duration;
  *     <li><b>默认强制校验</b>：{@code wh.open.callback.required} 默认 true，未配置密钥时直接拒绝回调，
  *         启动时打印告警；仅显式配置为 false 才允许兼容模式放行；</li>
  *     <li><b>DB 降级</b>：密钥与开关做本地 TTL 缓存，数据库不可用时回退环境变量，避免回调直接 500；</li>
- *     <li><b>重放去重</b>：签名通过后用 Redis 对 nonce 做 5 分钟去重；Redis 不可用时降级为
- *         仅时间戳窗口校验并打印告警（多实例场景需依赖 Redis 才能真正防重放）。</li>
+ *     <li><b>重放去重</b>：验签时只检查 nonce 是否已使用，业务成功后才写入 Redis（5 分钟）；
+ *         业务失败/409/5xx 不消费 nonce，线路可原样重试。Redis 不可用时降级为仅时间戳窗口校验
+ *         并打印告警（多实例场景需依赖 Redis 才能真正防重放）。</li>
  * </ol>
  *
  * @author mcf
@@ -105,31 +106,48 @@ public class WhCallbackSignatureVerifier {
         if (!WhCallbackSignature.matches(config.getSecret(), timestamp, nonce, rawBody, signature)) {
             return Result.reject("回调签名校验失败", 401);
         }
-        if (!tryConsumeNonce(nonce)) {
+        // 只检查 nonce 是否已被使用，不在这里写入：业务成功后再确认，避免 409/5xx 重试被误拒
+        if (!hasText(nonce)) {
+            log.warn("CDR 回调未携带 nonce，无法做重放去重，仅依赖时间戳窗口");
+        } else if (isNonceUsed(nonce)) {
             return Result.reject("重复的回调请求（nonce 已使用）", 401);
         }
-        return Result.verified();
+        return Result.verified(nonce);
     }
 
     /**
-     * nonce 去重：Redis 不可用时降级放行，仅记录告警
+     * 业务处理成功后确认 nonce，写入 Redis 5 分钟去重窗口。
+     * 业务失败/抛异常时不调用，线路可用同一 nonce 原样重试。
      *
-     * @return true=首次使用或已降级；false=重复请求
+     * @param result 验签结果
      */
-    private boolean tryConsumeNonce(String nonce) {
-        if (nonce == null || nonce.trim().isEmpty()) {
-            log.warn("CDR 回调未携带 nonce，无法做重放去重，仅依赖时间戳窗口");
-            return true;
+    public void confirmNonce(Result result) {
+        if (result == null || !result.isVerified() || !hasText(result.getNonce())) {
+            return;
         }
-        String key = nonceKeyPrefix + (nonce.length() > 128 ? nonce.substring(0, 128) : nonce);
+        String key = nonceKey(result.getNonce());
         try {
-            Boolean first = stringRedisTemplate.opsForValue()
+            stringRedisTemplate.opsForValue()
                     .setIfAbsent(key, "1", Duration.ofMinutes(Math.max(nonceCacheMinutes, 1)));
-            return !Boolean.FALSE.equals(first);
         } catch (Exception e) {
             log.warn("Redis nonce 去重不可用，降级为仅时间戳校验：{}", e.getMessage());
-            return true;
         }
+    }
+
+    /**
+     * nonce 是否已被使用；Redis 不可用时降级放行
+     */
+    private boolean isNonceUsed(String nonce) {
+        try {
+            return Boolean.TRUE.equals(stringRedisTemplate.hasKey(nonceKey(nonce)));
+        } catch (Exception e) {
+            log.warn("Redis nonce 去重不可用，降级为仅时间戳校验：{}", e.getMessage());
+            return false;
+        }
+    }
+
+    private String nonceKey(String nonce) {
+        return nonceKeyPrefix + (nonce.length() > 128 ? nonce.substring(0, 128) : nonce);
     }
 
     /**
@@ -213,23 +231,27 @@ public class WhCallbackSignatureVerifier {
         /** 建议返回的 HTTP 状态码，便于线路侧按语义重试 */
         private final int httpStatus;
 
-        private Result(boolean accepted, boolean verified, String message, int httpStatus) {
+        /** 本次请求的 nonce，业务成功后用于确认消费 */
+        private final String nonce;
+
+        private Result(boolean accepted, boolean verified, String message, int httpStatus, String nonce) {
             this.accepted = accepted;
             this.verified = verified;
             this.message = message;
             this.httpStatus = httpStatus;
+            this.nonce = nonce;
         }
 
-        static Result verified() {
-            return new Result(true, true, "签名校验通过", 200);
+        static Result verified(String nonce) {
+            return new Result(true, true, "签名校验通过", 200, nonce);
         }
 
         static Result unconfigured() {
-            return new Result(true, false, "未配置回调签名密钥，按兼容模式放行", 200);
+            return new Result(true, false, "未配置回调签名密钥，按兼容模式放行", 200, null);
         }
 
         static Result reject(String message, int httpStatus) {
-            return new Result(false, false, message, httpStatus);
+            return new Result(false, false, message, httpStatus, null);
         }
     }
 

@@ -73,8 +73,7 @@ class WhCallbackSignatureVerifierTest {
         ReflectionTestUtils.setField(verifier, "propertySecret", "env-secret");
         when(whPlatformResolver.globalConfig(eq("callback.sign.secret"), any())).thenReturn("global-secret");
         when(whPlatformResolver.globalConfig(eq("callback.sign.required"), any())).thenReturn("true");
-        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent(anyString(), anyString(), any())).thenReturn(true);
+        when(stringRedisTemplate.hasKey(anyString())).thenReturn(false);
 
         String timestamp = String.valueOf(System.currentTimeMillis());
         String signature = WhCallbackSignature.sign("global-secret", timestamp, "nonce-1", BODY);
@@ -92,8 +91,7 @@ class WhCallbackSignatureVerifierTest {
     void dbFailureFallsBackToEnvironmentSecret() {
         ReflectionTestUtils.setField(verifier, "propertySecret", "env-secret");
         when(whPlatformResolver.globalConfig(anyString(), any())).thenThrow(new RuntimeException("db down"));
-        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent(anyString(), anyString(), any())).thenReturn(true);
+        when(stringRedisTemplate.hasKey(anyString())).thenReturn(false);
 
         String timestamp = String.valueOf(System.currentTimeMillis());
         String signature = WhCallbackSignature.sign("env-secret", timestamp, "nonce-2", BODY);
@@ -105,12 +103,32 @@ class WhCallbackSignatureVerifierTest {
     }
 
     @Test
+    @DisplayName("验签阶段只检查不消费 nonce，业务成功后 confirm 才写入")
+    void nonceIsConsumedOnlyAfterBusinessSuccess() {
+        ReflectionTestUtils.setField(verifier, "propertySecret", "env-secret");
+        when(whPlatformResolver.globalConfig(anyString(), any())).thenThrow(new RuntimeException("db down"));
+        when(stringRedisTemplate.hasKey(anyString())).thenReturn(false);
+        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any())).thenReturn(true);
+
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String signature = WhCallbackSignature.sign("env-secret", timestamp, "nonce-later", BODY);
+        WhCallbackSignatureVerifier.Result result =
+                verifier.verify(request(timestamp, "nonce-later", signature), BODY);
+        assertTrue(result.isAccepted());
+        // 业务未成功前不写 Redis，保证 409/5xx 可用同一 nonce 重试
+        org.mockito.Mockito.verify(stringRedisTemplate, never()).opsForValue();
+
+        verifier.confirmNonce(result);
+        org.mockito.Mockito.verify(valueOperations).setIfAbsent(eq("wh:cb:nonce:nonce-later"), eq("1"), any());
+    }
+
+    @Test
     @DisplayName("重复 nonce 被拒绝")
     void duplicateNonceIsRejected() {
         ReflectionTestUtils.setField(verifier, "propertySecret", "env-secret");
         when(whPlatformResolver.globalConfig(anyString(), any())).thenThrow(new RuntimeException("db down"));
-        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent(anyString(), anyString(), any())).thenReturn(false);
+        when(stringRedisTemplate.hasKey(anyString())).thenReturn(true);
 
         String timestamp = String.valueOf(System.currentTimeMillis());
         String signature = WhCallbackSignature.sign("env-secret", timestamp, "nonce-dup", BODY);
@@ -126,8 +144,7 @@ class WhCallbackSignatureVerifierTest {
     void redisFailureDegradesGracefully() {
         ReflectionTestUtils.setField(verifier, "propertySecret", "env-secret");
         when(whPlatformResolver.globalConfig(anyString(), any())).thenThrow(new RuntimeException("db down"));
-        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent(anyString(), anyString(), any())).thenThrow(new RuntimeException("redis down"));
+        when(stringRedisTemplate.hasKey(anyString())).thenThrow(new RuntimeException("redis down"));
 
         String timestamp = String.valueOf(System.currentTimeMillis());
         String signature = WhCallbackSignature.sign("env-secret", timestamp, "nonce-3", BODY);

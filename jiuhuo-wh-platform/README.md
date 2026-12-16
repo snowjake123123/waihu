@@ -88,12 +88,16 @@ X-Wh-Nonce     = 随机串，用于 Redis 5 分钟重放去重
   也可用环境变量 `WH_CALLBACK_SECRET` 兜底。`/wh/config/save` 只允许平台管理员写该全局行。
 - `wh.open.callback.required` 默认 `true`：未配置密钥时回调返回 **503** 并拒绝入库/计费，启动时打印告警。
 - 密钥与开关本地缓存 60 秒；数据库不可用时回退环境变量，避免回调直接 500。
-- nonce 通过 Redis 去重 5 分钟；Redis 不可用时降级为仅时间戳窗口校验并打印告警（多实例部署时需保证 Redis 可用）。
+- nonce 通过 Redis 去重 5 分钟：验签时只检查是否已使用，**业务成功后才写入**；
+  业务失败/409/5xx 不消费 nonce，线路可用同一 nonce 原样重试。Redis 不可用时降级为
+  仅时间戳窗口校验并打印告警（多实例部署时需保证 Redis 可用）。
 - 响应语义：签名/时间戳/nonce 不合法返回 **401**，密钥未就绪返回 **503**，报文错误 **400/422**，
   并发冲突 **409**，成功 **200**。线路侧通常对非 2xx 重试，因此临时故障不会被 200 静默吞掉。
 - 回调只对 `CONNECTED` 计费，按最终时长重算并补差；非接通状态金额为 0。
-- 转写占位依赖唯一键 `uk_wh_transcript_tenant_call (tenant_id, call_record_id)`，存量库需先执行
-  `db/12_callback_hardening.sql`。
+- 转写占位依赖唯一键 `uk_wh_transcript_tenant_call (tenant_id, call_record_id, delete_flag)`。
+  存量库执行 `db/12_callback_hardening.sql`；已执行过旧版 12 脚本的环境执行
+  `db/13_transcript_unique_with_delete_flag.sql`。两个脚本都会先按「有正文 > DONE > id 最小」
+  去重，**执行前必须备份 `wh_transcript`**。
 
 ## 相关仓库
 
