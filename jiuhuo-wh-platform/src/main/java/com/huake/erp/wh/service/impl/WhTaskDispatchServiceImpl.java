@@ -23,7 +23,7 @@ import com.huake.erp.wh.entity.WhTaskDispatchLog;
 import com.huake.erp.wh.entity.WhTaskProgressSnapshot;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhTaskDispatchService;
-import com.huake.erp.wh.service.support.WhDataScopeHelper;
+import com.huake.erp.wh.service.support.WhDataScopeService;
 import com.huake.erp.wh.service.support.WhTaskProgressSupport;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -96,6 +96,9 @@ public class WhTaskDispatchServiceImpl implements WhTaskDispatchService {
     @Resource
     private WhPlatformResolver whPlatformResolver;
 
+    @Resource
+    private WhDataScopeService whDataScopeService;
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public BaseResult<Map<String, Object>> assign(Map<String, Object> body) {
@@ -106,10 +109,10 @@ public class WhTaskDispatchServiceImpl implements WhTaskDispatchService {
         Map<String, Object> params = body == null ? new HashMap<>() : body;
         WhCallTask task = loadTask(toLong(params.get("taskId")));
         if (task == null) {
-            return BaseResult.ofFail(4701, "任务不存在或已删除");
+            return BaseResult.ofFail(404, "任务不存在或已删除");
         }
         if (!canManage(task)) {
-            return BaseResult.ofFail(4703, "无权操作该任务");
+            return BaseResult.ofFail(403, "无权操作该任务");
         }
         if ("CLOSED".equals(task.getStatus()) || "DONE".equals(task.getStatus())) {
             return BaseResult.ofFail(4702, "已关闭或已完成的任务不能分配");
@@ -183,10 +186,10 @@ public class WhTaskDispatchServiceImpl implements WhTaskDispatchService {
         Map<String, Object> params = body == null ? new HashMap<>() : body;
         WhCallTask task = loadTask(toLong(params.get("taskId")));
         if (task == null) {
-            return BaseResult.ofFail(4701, "任务不存在或已删除");
+            return BaseResult.ofFail(404, "任务不存在或已删除");
         }
         if (!canManage(task)) {
-            return BaseResult.ofFail(4703, "无权操作该任务");
+            return BaseResult.ofFail(403, "无权操作该任务");
         }
         String strategy = upper(text(params.get("strategy"), task.getAssignStrategy()));
         if (!StringUtils.hasText(strategy)) {
@@ -314,10 +317,10 @@ public class WhTaskDispatchServiceImpl implements WhTaskDispatchService {
         }
         WhCallTask task = loadTask(taskId);
         if (task == null) {
-            return BaseResult.ofFail(4701, "任务不存在或已删除");
+            return BaseResult.ofFail(404, "任务不存在或已删除");
         }
         if (!canManage(task)) {
-            return BaseResult.ofFail(4703, "无权操作该任务");
+            return BaseResult.ofFail(403, "无权操作该任务");
         }
         UpdateWrapper<WhCallTaskCustomer> wrapper = new UpdateWrapper<>();
         wrapper.eq("task_id", taskId)
@@ -344,10 +347,10 @@ public class WhTaskDispatchServiceImpl implements WhTaskDispatchService {
         Map<String, Object> params = body == null ? new HashMap<>() : body;
         WhCallTask task = loadTask(taskId);
         if (task == null) {
-            return BaseResult.ofFail(4701, "任务不存在或已删除");
+            return BaseResult.ofFail(404, "任务不存在或已删除");
         }
         if (!canManage(task)) {
-            return BaseResult.ofFail(4703, "无权操作该任务");
+            return BaseResult.ofFail(403, "无权操作该任务");
         }
         int retryMax = intVal(params.get("maxRetry"), task.getRetryMax() == null ? 0 : task.getRetryMax());
         if (retryMax <= 0) {
@@ -421,10 +424,10 @@ public class WhTaskDispatchServiceImpl implements WhTaskDispatchService {
         Map<String, Object> params = body == null ? new HashMap<>() : body;
         WhCallTask task = loadTask(taskId);
         if (task == null) {
-            return BaseResult.ofFail(4701, "任务不存在或已删除");
+            return BaseResult.ofFail(404, "任务不存在或已删除");
         }
         if (!canManage(task)) {
-            return BaseResult.ofFail(4703, "无权操作该任务");
+            return BaseResult.ofFail(403, "无权操作该任务");
         }
         int retryMax = intVal(params.get("retryMax"), task.getRetryMax() == null ? 0 : task.getRetryMax());
         int interval = intVal(params.get("retryIntervalSec"),
@@ -576,10 +579,7 @@ public class WhTaskDispatchServiceImpl implements WhTaskDispatchService {
         if (user == null) {
             return true;
         }
-        if (!"SELF".equals(WhDataScopeHelper.currentScope())) {
-            return true;
-        }
-        return user.getUserId() != null && user.getUserId().equals(task.getOwnerUserId());
+        return whDataScopeService.canViewTask(task);
     }
 
     private List<WhSeat> resolveSeats(List<Long> userIds, String strategy, WhCallTask task, boolean autoMode) {

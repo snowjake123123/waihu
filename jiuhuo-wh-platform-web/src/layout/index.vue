@@ -46,6 +46,7 @@
         </div>
 
         <div class="header-right">
+          <SeatStatusBar v-if="mode === 'workbench'" />
           <ThemeSwitcher />
           <div class="user" :title="[user.realName, user.tenantName].filter(Boolean).join(' · ')">
             <span class="avatar">{{ avatarText }}</span>
@@ -74,6 +75,7 @@ import request from '@/utils/request'
 import { setPlatformAdminFlag } from '@/utils/auth'
 import { filterMenus, filterMenuItems, setPerms, getPerms, SCOPE_TENANT, WORKBENCH_MENU_KEYS } from '@/utils/perm'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
+import SeatStatusBar from '@/components/SeatStatusBar.vue'
 
 /**
  * 工作台端：坐席日常业务（外呼、记录、任务、复盘），不出现任何配置项
@@ -127,7 +129,7 @@ const TENANT_MENUS = [
 
 export default {
   name: 'WhLayout',
-  components: { ThemeSwitcher },
+  components: { ThemeSwitcher, SeatStatusBar },
   data() {
     return {
       user: {}

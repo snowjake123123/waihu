@@ -21,6 +21,8 @@ import com.huake.erp.wh.entity.WhOperationAudit;
 import com.huake.erp.wh.entity.WhReconcileResult;
 import com.huake.erp.wh.entity.WhTenantAccount;
 import com.huake.erp.wh.platform.WhPlatformResolver;
+import com.huake.erp.wh.service.support.WhDataScopeService;
+import com.huake.erp.wh.support.WhDataScopeDeniedException;
 import com.huake.erp.wh.vo.resp.WhBillDetailRespVo;
 import com.huake.erp.wh.vo.resp.WhBillRespVo;
 import com.huake.erp.wh.vo.resp.WhPlatformBillDetailRespVo;
@@ -94,6 +96,9 @@ public class WhBillService {
     @Resource
     private WhPlatformResolver whPlatformResolver;
 
+    @Resource
+    private WhDataScopeService whDataScopeService;
+
     // ==================================================================
     // 查询（企业端 / 平台端 DTO 隔离）
     // ==================================================================
@@ -108,6 +113,8 @@ public class WhBillService {
         LambdaQueryWrapper<WhBillingInvoice> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(WhBillingInvoice::getTenantId, tenantId)
                 .eq(WhBillingInvoice::getDeleteFlag, 0);
+        // 数据权限：DEPT 只看本组织账单，SELF 无账单维度数据（fail-close 空列表）
+        whDataScopeService.applyInvoiceScope(wrapper);
         if (StringUtils.hasText(str(params.get("period")))) {
             wrapper.eq(WhBillingInvoice::getPeriod, str(params.get("period")));
         }
@@ -125,7 +132,9 @@ public class WhBillService {
         Map<String, Object> result = new LinkedHashMap<>(3);
         result.put("total", page.getTotal());
         result.put("list", rows);
-        result.put("invoiceableAmount", whInvoiceApplyService.invoiceableAmount(tenantId, null));
+        // SELF 范围没有账单可见性，可开票金额一并收敛，避免间接泄露租户金额
+        result.put("invoiceableAmount", "SELF".equals(whDataScopeService.scope())
+                ? BigDecimal.ZERO : whInvoiceApplyService.invoiceableAmount(tenantId, null));
         return result;
     }
 
@@ -135,10 +144,14 @@ public class WhBillService {
     public WhBillDetailRespVo tenantDetail(Long invoiceId, Long tenantId) {
         WhBillingInvoice invoice = whBillingInvoiceMapper.selectById(invoiceId);
         if (invoice == null) {
-            throw new IllegalStateException("账单不存在");
+            throw new WhDataScopeDeniedException(404, "账单不存在");
         }
         if (tenantId != null && !tenantId.equals(invoice.getTenantId())) {
-            throw new IllegalStateException("无权查看其它租户账单");
+            throw new WhDataScopeDeniedException(404, "账单不存在");
+        }
+        if (!whDataScopeService.canViewInvoice(invoice)) {
+            // 越权按不存在处理，不暴露其它组织的账单
+            throw new WhDataScopeDeniedException(404, "账单不存在或无权查看");
         }
         WhBillDetailRespVo vo = new WhBillDetailRespVo();
         BeanUtils.copyProperties(invoice, vo);

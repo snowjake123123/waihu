@@ -13,6 +13,7 @@ import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
 import com.huake.erp.wh.entity.WhCallRecord;
 import com.huake.erp.wh.entity.WhTranscript;
 import com.huake.erp.wh.service.WhAiAnalysisService;
+import com.huake.erp.wh.service.support.WhDataScopeService;
 import com.huake.erp.wh.support.WhRecordingStore;
 import com.huake.erp.wh.vo.req.WhCallRecordPageReqVo;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,6 +29,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.Collections;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -69,6 +71,9 @@ class WhCallRecordServiceImplTest {
     @Mock
     private WhAsrClient whAsrClient;
 
+    @Mock
+    private WhDataScopeService whDataScopeService;
+
     @InjectMocks
     private WhCallRecordServiceImpl whCallRecordService;
 
@@ -95,6 +100,38 @@ class WhCallRecordServiceImplTest {
         verify(whCallRecordMapper, never()).selectList(any());
         verify(whCallRecordMapper, never()).updateById(any(WhCallRecord.class));
         verify(whCallRecordMapper, never()).update(any(), any());
+        // 列表查询必须经过统一数据权限收敛
+        verify(whDataScopeService).applyCallRecordScope(any());
+    }
+
+    @Test
+    @DisplayName("详情越权：数据范围外的通话按不存在返回 404")
+    void detailOutOfScopeReturns404() {
+        WhCallRecord record = new WhCallRecord();
+        record.setId(9L);
+        record.setDeleteFlag(0);
+        record.setCallerUserId(2L);
+        when(whCallRecordMapper.selectById(9L)).thenReturn(record);
+        when(whDataScopeService.canViewCallRecord(record)).thenReturn(false);
+
+        BaseResult<?> result = whCallRecordService.detail(9L);
+
+        assertEquals(404, result.getCode());
+    }
+
+    @Test
+    @DisplayName("详情在数据范围内：正常返回")
+    void detailInScopeReturnsRecord() {
+        WhCallRecord record = new WhCallRecord();
+        record.setId(9L);
+        record.setDeleteFlag(0);
+        record.setCallerUserId(2L);
+        when(whCallRecordMapper.selectById(9L)).thenReturn(record);
+        when(whDataScopeService.canViewCallRecord(record)).thenReturn(true);
+
+        BaseResult<?> result = whCallRecordService.detail(9L);
+
+        assertTrue(result.isSuccess());
     }
 
     @Test

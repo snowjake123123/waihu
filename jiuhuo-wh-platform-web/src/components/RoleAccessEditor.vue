@@ -146,7 +146,7 @@
           <el-select v-model="dataScope" size="small" style="width:132px">
             <el-option v-for="s in dataScopes" :key="s.value" :label="s.label" :value="s.value" />
           </el-select>
-          <el-tooltip placement="top" content="数据范围记录在角色上：全部=可看本租户全部数据；本组织=只看本组织；仅自己=只看本人。外呼平台当前按租户/组织固定取数，范围值用于后续业务数据隔离。">
+          <el-tooltip placement="top" content="数据范围由后端强制执行：全部=本租户全部数据；本组织=本组织（含组织下各部门）数据；仅自己=只看本人/本坐席。越权访问统一返回 404/403，不依赖前端隐藏。">
             <el-icon class="scope-help"><QuestionFilled /></el-icon>
           </el-tooltip>
         </div>
@@ -337,7 +337,7 @@ export default {
       dataScope: 'ALL',
       dataScopes: [
         { label: '全部', value: 'ALL' },
-        { label: '本组织', value: 'ORG' },
+        { label: '本组织（含下级）', value: 'DEPT' },
         { label: '仅自己', value: 'SELF' }
       ],
       moduleKeyword: '',
@@ -588,7 +588,8 @@ export default {
           selected[k] = true
         })
         this.selected = selected
-        this.dataScope = data.dataScope || 'ALL'
+        // 历史配置值 ORG 与 DEPT 等价，统一归一后展示
+        this.dataScope = data.dataScope === 'ORG' ? 'DEPT' : (data.dataScope || 'ALL')
       } catch (e) {
         this.selected = {}
       } finally {

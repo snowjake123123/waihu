@@ -8,6 +8,7 @@ import com.huake.erp.wh.auth.WhAuthSessionService;
 import com.huake.erp.wh.auth.WhTenantAdminInterceptor;
 import com.huake.erp.wh.auth.WhTokenUserResolver;
 import com.huake.erp.wh.config.WhAuthProperties;
+import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhRolePermissionService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -60,12 +61,23 @@ class WhAuthControllerTest {
     @Mock
     private WhAuthProperties whAuthProperties;
 
+    @Mock
+    private WhPlatformResolver whPlatformResolver;
+
     @InjectMocks
     private WhAuthController whAuthController;
 
     @AfterEach
     void tearDown() {
         SecurityUtil.clear();
+    }
+
+    @org.junit.jupiter.api.BeforeEach
+    void stubDefaultMenuSwitch() {
+        // 默认开关为 true：无角色账号仍下发工作台默认菜单（历史兼容）
+        lenient().when(whPlatformResolver.config(
+                org.mockito.ArgumentMatchers.eq("menu.default.when.no.role"),
+                org.mockito.ArgumentMatchers.anyString())).thenReturn("true");
     }
 
     private SecurityUserInfo user() {

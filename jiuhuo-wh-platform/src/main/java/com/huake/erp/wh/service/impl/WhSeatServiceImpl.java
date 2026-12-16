@@ -24,6 +24,7 @@ import com.huake.erp.wh.entity.WhSeatState;
 import com.huake.erp.wh.entity.WhSeatStateLog;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhSeatService;
+import com.huake.erp.wh.service.support.WhDataScopeService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -110,6 +111,9 @@ public class WhSeatServiceImpl implements WhSeatService {
     @Resource
     private WhPlatformResolver whPlatformResolver;
 
+    @Resource
+    private WhDataScopeService whDataScopeService;
+
     @Override
     public BaseResult<Page<Map<String, Object>>> page(Map<String, Object> params) {
         Map<String, Object> query = params == null ? new HashMap<>() : params;
@@ -122,6 +126,10 @@ public class WhSeatServiceImpl implements WhSeatService {
             int pageSize = intVal(query.get("pageSize"), 10);
             LambdaQueryWrapper<WhSeat> wrapper = new LambdaQueryWrapper<>();
             wrapper.eq(WhSeat::getDeleteFlag, 0);
+            // 数据权限：平台端跨租户总览不受租户内数据范围限制；企业端按 SELF/DEPT/ALL 收敛
+            if (!platform) {
+                whDataScopeService.applySeatScope(wrapper);
+            }
             if (platform && query.get("tenantId") != null && longVal(query.get("tenantId"), 0L) > 0) {
                 wrapper.eq(WhSeat::getTenantId, longVal(query.get("tenantId"), 0L));
             }
@@ -179,8 +187,9 @@ public class WhSeatServiceImpl implements WhSeatService {
     @Override
     public BaseResult<Map<String, Object>> detail(Long id) {
         WhSeat seat = whSeatMapper.selectById(id);
-        if (seat == null || (seat.getDeleteFlag() != null && seat.getDeleteFlag() == 1)) {
-            return BaseResult.ofFail(4804, "坐席不存在或已删除");
+        if (seat == null || (seat.getDeleteFlag() != null && seat.getDeleteFlag() == 1)
+                || (!TenantIgnoreContext.isIgnored() && !whDataScopeService.canViewSeat(seat))) {
+            return BaseResult.ofFail(404, "坐席不存在或已删除");
         }
         List<WhSeat> list = new ArrayList<>();
         list.add(seat);
@@ -559,6 +568,7 @@ public class WhSeatServiceImpl implements WhSeatService {
         int pageSize = intVal(query.get("pageSize"), 50);
         LambdaQueryWrapper<WhSeat> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(WhSeat::getDeleteFlag, 0);
+        whDataScopeService.applySeatScope(wrapper);
         if (query.get("orgId") != null && longVal(query.get("orgId"), 0L) > 0) {
             wrapper.eq(WhSeat::getOrgId, longVal(query.get("orgId"), 0L));
         }
@@ -682,6 +692,10 @@ public class WhSeatServiceImpl implements WhSeatService {
         for (Map<String, Object> row : rows) {
             Long seatId = row.get("seatId") == null ? null : Long.parseLong(row.get("seatId").toString());
             WhSeat seat = seatId == null ? null : seatMap.get(seatId);
+            // 工时报表同样按数据权限收敛，越权坐席不出现在报表里
+            if (seat == null || !whDataScopeService.canViewSeat(seat)) {
+                continue;
+            }
             row.put("seatNo", seat == null ? null : seat.getSeatNo());
             row.put("seatName", seat == null ? null : seat.getSeatName());
             // 当前未结束的状态尚未写流水，补进当天工时，避免报表比看板少一段
