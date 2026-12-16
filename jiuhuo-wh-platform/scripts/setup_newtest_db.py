@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 import pymysql
 
-HOST, PORT = "10.0.0.100", 3306
-USER, PWD = "root", "QL@2025#biz_uat"
+HOST, PORT = "<db-host>", 3306
+USER, PWD = "root", "<db-root-password>"
 
 try:
     c = pymysql.connect(host=HOST, port=PORT, user=USER, password=PWD, connect_timeout=10, charset="utf8mb4")
@@ -25,7 +25,7 @@ for name in ("jh-wh",):
 
 # 建应用账号并授权
 try:
-    cur.execute("CREATE USER IF NOT EXISTS 'wh_platform'@'%%' IDENTIFIED BY 'Wh@2025#platform'")
+    cur.execute("CREATE USER IF NOT EXISTS 'wh_platform'@'%%' IDENTIFIED BY '<db-password>'")
     print("[账号] wh_platform 已就绪")
 except Exception as e:
     print("[账号] 失败:", str(e)[:160])

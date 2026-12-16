@@ -4,7 +4,7 @@ import pymysql
 CANDS = [("root", "QLwangkai@2025"), ("root", "QLwangkai@2025 ")]
 for user, pwd in CANDS:
     try:
-        c = pymysql.connect(host="10.0.0.10", port=6033, user=user, password=pwd,
+        c = pymysql.connect(host="<erp-db-host>", port=6033, user=user, password=pwd,
                             connect_timeout=8, charset="utf8mb4")
         cur = c.cursor()
         cur.execute("SELECT CURRENT_USER(), VERSION(), @@port")

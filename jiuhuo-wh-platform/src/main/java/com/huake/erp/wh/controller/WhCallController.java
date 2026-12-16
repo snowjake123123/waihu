@@ -8,6 +8,7 @@ import com.huake.erp.wh.platform.WhPlatformFactory;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
 import com.huake.erp.wh.service.WhRestrictedPhoneService;
+import com.huake.erp.wh.support.WhCallNoGenerator;
 import com.huake.erp.wh.support.WhPhoneUtil;
 import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
 import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
@@ -22,6 +23,7 @@ import com.huake.erp.wh.entity.WhTranscript;
 import com.huake.erp.wh.platform.WhCallPlatform;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,7 +33,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
-import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -54,6 +55,12 @@ public class WhCallController {
     private static final String STATUS_CONNECTED = "CONNECTED";
 
     private static final String STATUS_NO_ANSWER = "NO_ANSWER";
+
+    /** 通话编号冲突时的最大重试次数 */
+    private static final int MAX_CALL_NO_RETRY = 3;
+
+    @Resource
+    private WhCallNoGenerator whCallNoGenerator;
 
     @Resource
     private WhCallRecordMapper whCallRecordMapper;
@@ -142,7 +149,6 @@ public class WhCallController {
 
         Date now = new Date();
         WhCallRecord record = new WhCallRecord();
-        record.setCallNo("WH" + new SimpleDateFormat("yyyyMMddHHmmss").format(now) + String.format("%03d", (int) (Math.random() * 1000)));
         record.setCallTime(now);
         record.setCallerUserId(userId);
         record.setCallerUserName(user.getRealName());
@@ -159,7 +165,7 @@ public class WhCallController {
         record.setRemark("回拨式外呼：平台先呼叫坐席 " + auth.getDisplayPhone() + "，接听后转呼客户 " + calleePhone);
         WhCallPlatform platform = whPlatformFactory.current();
         record.setPlatformType(platform.type());
-        whCallRecordMapper.insert(record);
+        insertWithCallNoRetry(record);
 
         // 通过线路平台发起呼叫（联调模式直接受理，真实线路失败时落失败状态并提示原因）
         WhCallPlatform.DialRequest dialRequest = new WhCallPlatform.DialRequest();
@@ -221,15 +227,20 @@ public class WhCallController {
         Object durationObj = params.get("durationSec") == null ? params.get("duration") : params.get("durationSec");
         Integer durationSec = durationObj == null ? 0 : Integer.parseInt(durationObj.toString().trim());
         String status = params.get("status") == null ? (durationSec > 0 ? STATUS_CONNECTED : STATUS_NO_ANSWER) : str(params.get("status"));
-        record.setDurationSec(durationSec);
-        record.setStatus(status);
+        // 回调可能已先落最终结果：接通状态和时长只增不减，避免手动挂断把结果改回去
+        int existingDuration = record.getDurationSec() == null ? 0 : record.getDurationSec();
+        int finalDuration = Math.max(existingDuration, durationSec);
+        String finalStatus = STATUS_CONNECTED.equals(record.getStatus()) ? STATUS_CONNECTED : status;
+        record.setDurationSec(finalDuration);
+        record.setStatus(finalStatus);
         record.setCallEndTime(new Date());
         String recordingUrl = str(params.get("recordingUrl"));
         if (recordingUrl != null && !recordingUrl.isEmpty()) {
             record.setRecordingUrl(recordingUrl);
         }
         Long billingTenantId = record.getTenantId() != null ? record.getTenantId() : whPlatformResolver.currentTenantId();
-        record.setFee(whBillingService.charge(record, durationSec, billingTenantId, record.getCallerOrgId()));
+        // 只有接通才计费，按最终时长重算/补差
+        record.setFee(whBillingService.settle(record, finalStatus, finalDuration, billingTenantId, record.getCallerOrgId()));
         // 录音保存期：优先使用该通电话已设置的档位，未设置时按全局配置
         int retentionMonths = record.getRetentionMonths() == null
                 ? Integer.parseInt(configValue("recording.retention.months", "6"))
@@ -252,73 +263,11 @@ public class WhCallController {
             cw.eq(WhCallTaskCustomer::getCallRecordId, record.getId()).eq(WhCallTaskCustomer::getDeleteFlag, 0);
             List<WhCallTaskCustomer> customers = whCallTaskCustomerMapper.selectList(cw);
             for (WhCallTaskCustomer c : customers) {
-                c.setDialStatus(status);
+                c.setDialStatus(STATUS_CONNECTED.equals(finalStatus) ? "CONNECTED" : "UNREACHED");
                 whCallTaskCustomerMapper.updateById(c);
             }
         }
         return BaseResult.ofSuccess(record);
-    }
-
-    @PostMapping("/cdr-callback")
-    @ApiOperation("外呼平台 CDR 回调（平台侧推送通话结果与录音）")
-    public BaseResult<String> cdrCallback(@RequestBody Map<String, Object> body) {
-        Long callId = toLong(body.get("callId"));
-        if (callId == null) {
-            String callNo = str(body.get("callNo"));
-            if (callNo != null) {
-                LambdaQueryWrapper<WhCallRecord> w = new LambdaQueryWrapper<>();
-                w.eq(WhCallRecord::getCallNo, callNo).last("limit 1");
-                WhCallRecord r = whCallRecordMapper.selectOne(w);
-                if (r != null) {
-                    callId = r.getId();
-                }
-            }
-        }
-        if (callId == null) {
-            String platformCallId = str(body.get("platformCallId"));
-            if (platformCallId != null) {
-                LambdaQueryWrapper<WhCallRecord> w = new LambdaQueryWrapper<>();
-                w.eq(WhCallRecord::getPlatformCallId, platformCallId).last("limit 1");
-                WhCallRecord r = whCallRecordMapper.selectOne(w);
-                if (r != null) {
-                    callId = r.getId();
-                }
-            }
-        }
-        if (callId == null) {
-            return BaseResult.ofFail(4600, "无法匹配通话记录");
-        }
-        WhCallRecord record = whCallRecordMapper.selectById(callId);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
-        }
-        Object cdrDuration = body.get("durationSec") == null ? body.get("duration") : body.get("durationSec");
-        record.setDurationSec(cdrDuration == null ? 0 : Integer.parseInt(cdrDuration.toString().trim()));
-        record.setStatus(str(body.get("status")) == null ? STATUS_CONNECTED : str(body.get("status")));
-        record.setRecordingUrl(str(body.get("recordingUrl")));
-        record.setCallEndTime(new Date());
-        Long billingTenantId = record.getTenantId() != null ? record.getTenantId() : whPlatformResolver.currentTenantId();
-        record.setFee(whBillingService.charge(record,
-                record.getDurationSec() == null ? 0 : record.getDurationSec(),
-                billingTenantId, record.getCallerOrgId()));
-        int retentionMonths = record.getRetentionMonths() == null
-                ? Integer.parseInt(configValue("recording.retention.months", "6"))
-                : record.getRetentionMonths();
-        record.setRecordingExpire(plusMonths(new Date(), retentionMonths));
-        whCallRecordMapper.updateById(record);
-
-        // 生成转写占位记录，交由 ASR 异步回填
-        LambdaQueryWrapper<WhTranscript> tw = new LambdaQueryWrapper<>();
-        tw.eq(WhTranscript::getCallRecordId, callId).eq(WhTranscript::getDeleteFlag, 0);
-        WhTranscript transcript = whTranscriptMapper.selectOne(tw);
-        if (transcript == null) {
-            transcript = new WhTranscript();
-            transcript.setCallRecordId(callId);
-            transcript.setStatus("PENDING");
-            transcript.setDeleteFlag(0);
-            whTranscriptMapper.insert(transcript);
-        }
-        return BaseResult.ofSuccess("接收成功");
     }
 
     @GetMapping("/context/{callId}")
@@ -347,6 +296,30 @@ public class WhCallController {
         result.put("transcript", whTranscriptMapper.selectOne(tw));
         result.put("recordingPrompt", recordingPromptEnabled() ? "本通话将被录音，用于服务质量与事实核对" : "");
         return BaseResult.ofSuccess(result);
+    }
+
+    /**
+     * 落库通话记录；极少数情况下毫秒级编号仍可能撞唯一键，重新生成编号后重试。
+     * 除编号外的其它失败直接抛出，避免掩盖真实问题。
+     */
+    private void insertWithCallNoRetry(WhCallRecord record) {
+        int attempt = 0;
+        while (true) {
+            record.setCallNo(whCallNoGenerator.next());
+            try {
+                whCallRecordMapper.insert(record);
+                return;
+            } catch (DuplicateKeyException e) {
+                attempt++;
+                if (attempt >= MAX_CALL_NO_RETRY) {
+                    throw new IllegalStateException("通话编号生成冲突，请稍后重试", e);
+                }
+                // 插入失败时 MyBatis-Plus 已分配主键，重试前清空让数据库重新生成
+                record.setId(null);
+                record.setCreateTime(null);
+                record.setUpdateTime(null);
+            }
+        }
     }
 
     private SecurityUserInfo currentUser() {

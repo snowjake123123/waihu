@@ -9,7 +9,7 @@ attempts = [
 ]
 for label, kwargs in attempts:
     try:
-        c = pymysql.connect(host="10.0.0.10", port=6033, user="root", password="QL@2025#mysql",
+        c = pymysql.connect(host="<erp-db-host>", port=6033, user="root", password="<mysql-root-password>",
                             connect_timeout=8, **kwargs)
         cur = c.cursor()
         cur.execute("SELECT CURRENT_USER()")

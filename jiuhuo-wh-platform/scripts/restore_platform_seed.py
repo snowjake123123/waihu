@@ -2,8 +2,8 @@
 """恢复平台侧种子数据（从 ERP 库重新导入 5 张表）"""
 import pymysql
 
-SRC = dict(host="10.0.0.10", port=6033, user="erp-test", password="QLtest@2025", database="jh-erp-tmp3")
-DST = dict(host="10.0.0.100", port=3306, user="wh_platform", password="Wh@2025#platform", database="jh-wh")
+SRC = dict(host="<erp-db-host>", port=6033, user="erp-test", password="<erp-db-password>", database="jh-erp-tmp3")
+DST = dict(host="<db-host>", port=3306, user="wh_platform", password="<db-password>", database="jh-wh")
 TABLES = ["wh_platform_account", "wh_platform_app", "wh_billing_rule", "wh_billing_usage", "wh_billing_invoice"]
 
 src = pymysql.connect(connect_timeout=15, charset="utf8mb4", **SRC)

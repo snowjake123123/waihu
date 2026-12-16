@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""跨实例迁移：10.0.0.10:6033/jh-erp-tmp3 -> 10.0.0.100:3306/jh-wh"""
+"""跨实例迁移：<erp-db-host>:6033/jh-erp-tmp3 -> <db-host>:3306/jh-wh"""
 import pymysql
 
-SRC = dict(host="10.0.0.10", port=6033, user="erp-test", password="QLtest@2025", database="jh-erp-tmp3")
-DST = dict(host="10.0.0.100", port=3306, user="wh_platform", password="Wh@2025#platform", database="jh-wh")
+SRC = dict(host="<erp-db-host>", port=6033, user="erp-test", password="<erp-db-password>", database="jh-erp-tmp3")
+DST = dict(host="<db-host>", port=3306, user="wh_platform", password="<db-password>", database="jh-wh")
 
 TABLES = ["wh_attention_list","wh_billing_invoice","wh_billing_rule","wh_billing_usage",
           "wh_call_analysis","wh_call_record","wh_call_task","wh_call_task_customer",

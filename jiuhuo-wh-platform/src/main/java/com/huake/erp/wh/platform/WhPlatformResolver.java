@@ -64,6 +64,15 @@ public class WhPlatformResolver {
     }
 
     /**
+     * 当前线程显式绑定的租户，未绑定返回 null。
+     * 供租户插件判断：回调/定时任务这类无登录态入口绑定后必须按租户过滤。
+     */
+    public static Long boundTenantId() {
+        Long[] ctx = CONTEXT.get();
+        return ctx == null ? null : ctx[0];
+    }
+
+    /**
      * 清理线程变量，避免线程池复用污染。
      */
     public static void clear() {
@@ -271,6 +280,34 @@ public class WhPlatformResolver {
     }
 
     /**
+     * 只读全局配置（tenant_id = 0）。
+     *
+     * <p>用于回调签名密钥等「平台级、不可被租户覆盖」的配置，避免租户把全局密钥改成自己的值，
+     * 进而伪造其它租户的回调。</p>
+     *
+     * @param key 配置键
+     * @param defaultValue 默认值
+     * @return 全局配置值
+     */
+    public String globalConfig(String key, String defaultValue) {
+        boolean ignoredBefore = TenantIgnoreContext.isIgnored();
+        try {
+            TenantIgnoreContext.setIgnore(true);
+            LambdaQueryWrapper<WhConfig> globalWrapper = new LambdaQueryWrapper<>();
+            globalWrapper.eq(WhConfig::getConfigKey, key)
+                    .eq(WhConfig::getTenantId, 0L)
+                    .last("limit 1");
+            WhConfig globalConfig = whConfigMapper.selectOne(globalWrapper);
+            if (globalConfig != null && hasText(globalConfig.getConfigValue())) {
+                return globalConfig.getConfigValue();
+            }
+            return defaultValue;
+        } finally {
+            TenantIgnoreContext.setIgnore(ignoredBefore);
+        }
+    }
+
+    /**
      * 查 wh_config：先按租户过滤，查不到再查全局（兼容历史数据）。
      *
      * <p>wh_config 仍是受租户拦截器保护的表（其它模块依赖该保护），这里用
@@ -290,8 +327,11 @@ public class WhPlatformResolver {
                     return tenantConfig.getConfigValue();
                 }
             }
+            // 全局兜底必须限定 tenant_id = 0，否则可能命中任意租户的同名配置
             LambdaQueryWrapper<WhConfig> globalWrapper = new LambdaQueryWrapper<>();
-            globalWrapper.eq(WhConfig::getConfigKey, key).last("limit 1");
+            globalWrapper.eq(WhConfig::getConfigKey, key)
+                    .eq(WhConfig::getTenantId, 0L)
+                    .last("limit 1");
             WhConfig globalConfig = whConfigMapper.selectOne(globalWrapper);
             if (globalConfig != null && hasText(globalConfig.getConfigValue())) {
                 return globalConfig.getConfigValue();

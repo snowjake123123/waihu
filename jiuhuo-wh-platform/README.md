@@ -38,7 +38,8 @@ src/main/java/com/huake/erp/wh
 # 1. 确认 Redis 已启动（与 ERP 共用同一实例）
 redis-cli ping
 
-# 2. 本地联调配置（见 application-local.yml，库指向测试库；生产用 --spring.profiles.active=prod 连独立库）
+# 2. 本地联调配置：复制 application-local.yml.example 为 application-local.yml（已 gitignore），
+#    数据库口令/地址通过 WH_DB_*、WH_REDIS_*、WH_ERP_BASE_URL 环境变量注入
 mvn -DskipTests package
 java -jar target/jiuhuo-wh-platform.jar --spring.profiles.active=local
 
@@ -68,6 +69,39 @@ wh:
 ```
 
 转发时会透传当前请求的 `Authorization` 头，ERP 据此校验登录态与租户。ERP 侧由 `com.huake.erp.open.wh.WhOpenSelectorController` 提供该接口。
+
+## CDR 回调（开放路径）
+
+线路平台没有 ERP 登录态，回调走免登录白名单，地址为
+`POST /api/wh/open/call/cdr-callback`（兼容旧地址 `/api/wh/call/cdr-callback`）。
+
+**签名**
+
+```text
+canonical = timestamp + "\n" + nonce + "\n" + rawBody
+X-Wh-Signature = hex(HMAC-SHA256(secret, canonical))
+X-Wh-Timestamp = 毫秒或秒级时间戳（默认允许 5 分钟偏差）
+X-Wh-Nonce     = 随机串，用于 Redis 5 分钟重放去重
+```
+
+- 密钥只读全局配置 `wh_config.tenant_id = 0` 的 `callback.sign.secret`，租户级同名配置不生效；
+  也可用环境变量 `WH_CALLBACK_SECRET` 兜底。`/wh/config/save` 只允许平台管理员写该全局行。
+- `wh.open.callback.required` 默认 `true`：未配置密钥时回调返回 **503** 并拒绝入库/计费，启动时打印告警。
+- 密钥与开关本地缓存 60 秒；数据库不可用时回退环境变量，避免回调直接 500。
+- nonce 通过 Redis 去重 5 分钟：验签时只检查是否已使用，**业务成功后才写入**；
+  业务失败/409/5xx 不消费 nonce，线路可用同一 nonce 原样重试。Redis 不可用时降级为
+  仅时间戳窗口校验并打印告警（多实例部署时需保证 Redis 可用）。
+- 响应语义：签名/时间戳/nonce 不合法返回 **401**，密钥未就绪返回 **503**，报文错误 **400/422**，
+  并发冲突 **409**，成功 **200**。线路侧通常对非 2xx 重试，因此临时故障不会被 200 静默吞掉。
+- 回调只对 `CONNECTED` 计费，按最终时长重算并补差；非接通状态金额为 0。
+- 转写占位依赖唯一键 `uk_wh_transcript_tenant_call (tenant_id, call_record_id, delete_flag)`，
+  `delete_flag` 为 `NOT NULL DEFAULT 0`。存量库执行 `db/12_callback_hardening.sql`；
+  已执行过旧版 12 脚本的环境执行 `db/13_transcript_unique_with_delete_flag.sql`；
+  已执行过 12/13 的环境补执行 `db/14_transcript_delete_flag_not_null.sql`。
+  脚本会先清理「存在活跃行时的软删副本」并按「有正文 > DONE > id 最小」去重，
+  **执行前必须备份 `wh_transcript`**。
+- 批量删除通话前会物理清理同通话的软删转写行，避免「活跃行 df=0 + 旧软删行 df=1」
+  并存时改 `delete_flag` 撞唯一键。
 
 ## 相关仓库
 

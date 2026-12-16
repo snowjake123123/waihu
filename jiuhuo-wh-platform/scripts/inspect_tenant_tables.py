@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import pymysql
 
-c = pymysql.connect(host="10.0.0.10", port=6033, user="erp-test", password="QLtest@2025", database="jh-erp-tmp3", connect_timeout=10, charset="utf8mb4")
+c = pymysql.connect(host="<erp-db-host>", port=6033, user="erp-test", password="<erp-db-password>", database="jh-erp-tmp3", connect_timeout=10, charset="utf8mb4")
 cur = c.cursor()
 
 for t in ("sys_tenant", "sys_org", "sys_organization", "sys_tenant_org"):

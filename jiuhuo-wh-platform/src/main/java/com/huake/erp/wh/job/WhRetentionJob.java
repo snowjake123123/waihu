@@ -1,20 +1,22 @@
 package com.huake.erp.wh.job;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.huake.erp.common.context.TenantIgnoreContext;
 import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
-import com.huake.erp.wh.dao.mapper.WhConfigMapper;
 import com.huake.erp.wh.dao.mapper.WhOperationAuditMapper;
 import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
 import com.huake.erp.wh.entity.WhCallRecord;
-import com.huake.erp.wh.entity.WhConfig;
 import com.huake.erp.wh.entity.WhOperationAudit;
 import com.huake.erp.wh.entity.WhTranscript;
+import com.huake.erp.wh.platform.WhPlatformResolver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
@@ -24,6 +26,9 @@ import java.util.List;
  * 对应需求「数据保存期」：
  * 录音 3/6/12 月，转写 3/6/12/72 月，日小结长期保存，到期自动清理。
  * 每天 02:00 执行一次，清理结果写入操作审计。
+ *
+ * <p>定时任务没有登录态，过去靠整体关闭租户插件跨租户清理，存在串租户读写风险。
+ * 现改为先取租户列表，再逐个绑定 {@code tenant_id} 清理，所有 SQL 都带租户条件。</p>
  *
  * @author mcf
  * @since 2026-11-14
@@ -41,35 +46,37 @@ public class WhRetentionJob {
     private WhTranscriptMapper whTranscriptMapper;
 
     @Resource
-    private WhConfigMapper whConfigMapper;
+    private WhOperationAuditMapper whOperationAuditMapper;
 
     @Resource
-    private WhOperationAuditMapper whOperationAuditMapper;
+    private WhPlatformResolver whPlatformResolver;
 
     /**
      * 每天 02:00 清理到期录音与转写
-     * 定时任务无登录上下文，需忽略租户过滤后跨租户清理
      */
     @Scheduled(cron = "0 0 2 * * ?")
     public void purgeExpired() {
-        boolean previous = TenantIgnoreContext.isIgnored();
-        TenantIgnoreContext.setIgnore(true);
-        try {
-            int recordingCleared = purgeRecording();
-            int transcriptCleared = purgeTranscript();
-            if (recordingCleared > 0 || transcriptCleared > 0) {
-                WhOperationAudit audit = new WhOperationAudit();
-                audit.setBizType(AUDIT_BIZ_TYPE);
-                audit.setActionDetail("定时清理：录音 " + recordingCleared + " 条，转写 " + transcriptCleared + " 条");
-                audit.setOperateTime(new Date());
-                whOperationAuditMapper.insert(audit);
-                log.info("外呼保存期清理完成：录音 {} 条，转写 {} 条", recordingCleared, transcriptCleared);
+        int recordingCleared = 0;
+        int transcriptCleared = 0;
+        for (Long tenantId : listTenantIds()) {
+            // 显式绑定租户：后续查询与更新都由租户插件收敛到该租户
+            WhPlatformResolver.bind(tenantId, 0L);
+            try {
+                recordingCleared += purgeRecording();
+                transcriptCleared += purgeTranscript();
+            } catch (Exception e) {
+                log.warn("保存期清理失败，tenantId={}：{}", tenantId, e.getMessage());
+            } finally {
+                WhPlatformResolver.clear();
             }
-        } finally {
-            TenantIgnoreContext.setIgnore(previous);
-            if (!previous) {
-                TenantIgnoreContext.clear();
-            }
+        }
+        if (recordingCleared > 0 || transcriptCleared > 0) {
+            WhOperationAudit audit = new WhOperationAudit();
+            audit.setBizType(AUDIT_BIZ_TYPE);
+            audit.setActionDetail("定时清理：录音 " + recordingCleared + " 条，转写 " + transcriptCleared + " 条");
+            audit.setOperateTime(new Date());
+            whOperationAuditMapper.insert(audit);
+            log.info("外呼保存期清理完成：录音 {} 条，转写 {} 条", recordingCleared, transcriptCleared);
         }
     }
 
@@ -84,9 +91,12 @@ public class WhRetentionJob {
         List<WhCallRecord> expired = whCallRecordMapper.selectList(wrapper);
         int cleared = 0;
         for (WhCallRecord record : expired) {
-            record.setRecordingUrl(null);
-            whCallRecordMapper.updateById(record);
-            cleared++;
+            // updateById 默认不更新 null 字段，必须用 UpdateWrapper 才能真正清空录音地址
+            LambdaUpdateWrapper<WhCallRecord> update = new LambdaUpdateWrapper<>();
+            update.eq(WhCallRecord::getId, record.getId())
+                    .set(WhCallRecord::getRecordingUrl, null)
+                    .set(WhCallRecord::getUpdateTime, new Date());
+            cleared += whCallRecordMapper.update(null, update);
         }
         return cleared;
     }
@@ -103,24 +113,49 @@ public class WhRetentionJob {
         List<WhTranscript> expired = whTranscriptMapper.selectList(wrapper);
         int cleared = 0;
         for (WhTranscript transcript : expired) {
-            transcript.setFullText(null);
-            whTranscriptMapper.updateById(transcript);
-            cleared++;
+            LambdaUpdateWrapper<WhTranscript> update = new LambdaUpdateWrapper<>();
+            update.eq(WhTranscript::getId, transcript.getId())
+                    .set(WhTranscript::getFullText, null)
+                    .set(WhTranscript::getUpdateTime, new Date());
+            cleared += whTranscriptMapper.update(null, update);
         }
         return cleared;
     }
 
     private int intConfig(String key, int defaultValue) {
-        LambdaQueryWrapper<WhConfig> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(WhConfig::getConfigKey, key).last("limit 1");
-        WhConfig config = whConfigMapper.selectOne(wrapper);
-        if (config == null || config.getConfigValue() == null || config.getConfigValue().trim().isEmpty()) {
+        String value = whPlatformResolver.config(key, String.valueOf(defaultValue));
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (Exception e) {
             return defaultValue;
         }
+    }
+
+    /**
+     * 取租户列表：这个查询本身需要跨租户，用忽略上下文包住后立即还原
+     */
+    private List<Long> listTenantIds() {
+        boolean ignoredBefore = TenantIgnoreContext.isIgnored();
+        TenantIgnoreContext.setIgnore(true);
         try {
-            return Integer.parseInt(config.getConfigValue().trim());
-        } catch (NumberFormatException e) {
-            return defaultValue;
+            QueryWrapper<WhCallRecord> wrapper = new QueryWrapper<>();
+            wrapper.select("DISTINCT tenant_id");
+            List<Object> values = whCallRecordMapper.selectObjs(wrapper);
+            if (values == null || values.isEmpty()) {
+                return new ArrayList<>();
+            }
+            List<Long> tenantIds = new ArrayList<>(values.size());
+            for (Object value : values) {
+                if (value != null) {
+                    tenantIds.add(Long.valueOf(value.toString()));
+                }
+            }
+            return tenantIds;
+        } finally {
+            TenantIgnoreContext.setIgnore(ignoredBefore);
+            if (!ignoredBefore) {
+                TenantIgnoreContext.clear();
+            }
         }
     }
 

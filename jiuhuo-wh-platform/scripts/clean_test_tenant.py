@@ -2,7 +2,7 @@
 """清理虚构测试租户的账单/用量，使 invoice/generate 可重新出账"""
 import pymysql
 
-c = pymysql.connect(host="10.0.0.100", port=3306, user="wh_platform", password="Wh@2025#platform", database="jh-wh", connect_timeout=10, charset="utf8mb4")
+c = pymysql.connect(host="<db-host>", port=3306, user="wh_platform", password="<db-password>", database="jh-wh", connect_timeout=10, charset="utf8mb4")
 cur = c.cursor()
 for t in ("wh_billing_invoice", "wh_billing_usage"):
     cur.execute("DELETE FROM `%s` WHERE tenant_id='2999999999999999999'" % t)

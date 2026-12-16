@@ -9,6 +9,9 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import javax.annotation.Resource;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
  * Web 配置
@@ -20,6 +23,17 @@ import javax.annotation.Resource;
 @Configuration
 public class WhWebConfig implements WebMvcConfigurer {
 
+    /**
+     * 内置免登录白名单：开放回调必须免登录，否则线路平台无法回调
+     */
+    private static final String[] DEFAULT_EXCLUDE_PATHS = {
+            "/actuator/**",
+            "/error",
+            "/wh/open/**",
+            // 历史线路可能是按旧地址配置的，保留免登录入口（同样走签名校验）
+            "/wh/call/cdr-callback"
+    };
+
     @Resource
     private WhAuthInterceptor whAuthInterceptor;
 
@@ -29,15 +43,18 @@ public class WhWebConfig implements WebMvcConfigurer {
     @Resource
     private WhTenantAdminInterceptor whTenantAdminInterceptor;
 
+    @Resource
+    private WhAuthProperties whAuthProperties;
+
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        Set<String> excludePaths = new LinkedHashSet<>(Arrays.asList(DEFAULT_EXCLUDE_PATHS));
+        if (whAuthProperties.getExcludePaths() != null) {
+            excludePaths.addAll(whAuthProperties.getExcludePaths());
+        }
         registry.addInterceptor(whAuthInterceptor)
                 .addPathPatterns("/**")
-                .excludePathPatterns(
-                        "/actuator/**",
-                        "/error",
-                        "/wh/open/**"
-                );
+                .excludePathPatterns(excludePaths.toArray(new String[0]));
         // 管理端能力（云账号/应用坐席/计费账单/跨租户授权/平台字典）只对平台运营白名单开放
         registry.addInterceptor(whAdminInterceptor)
                 .addPathPatterns(
