@@ -1,5 +1,8 @@
 package com.huake.erp.wh.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.huake.erp.wh.ai.WhAsrClient;
 import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
 import com.huake.erp.wh.dao.mapper.WhConfigMapper;
@@ -17,6 +20,7 @@ import com.huake.erp.wh.service.WhAiAnalysisService;
 import com.huake.erp.wh.support.WhErpWritebackClient;
 import com.huake.erp.wh.support.WhRecordingLocalizer;
 import com.huake.erp.wh.support.WhRecordingStore;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -30,6 +34,7 @@ import org.mockito.quality.Strictness;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
@@ -41,6 +46,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -97,6 +103,18 @@ class WhPostcallServiceImplTest {
 
     @InjectMocks
     private WhPostcallServiceImpl whPostcallService;
+
+    /**
+     * LambdaUpdateWrapper 的 set() 是即时解析列名的，纯单测没有 MyBatis 容器，需要手动注册表元数据。
+     */
+    @BeforeAll
+    static void initTableInfo() {
+        if (TableInfoHelper.getTableInfo(WhPostcallTask.class) == null) {
+            TableInfoHelper.initTableInfo(
+                    new org.apache.ibatis.builder.MapperBuilderAssistant(new MybatisConfiguration(), ""),
+                    WhPostcallTask.class);
+        }
+    }
 
     private void defaultConfig() {
         // 不显式配置时一律使用代码默认值（autoTranscribe=true / erp=false 等）
@@ -210,14 +228,13 @@ class WhPostcallServiceImplTest {
 
         whPostcallService.executeTask(task(11L, 1005L, "ASR"));
 
-        ArgumentCaptor<WhPostcallTask> captor = ArgumentCaptor.forClass(WhPostcallTask.class);
-        verify(whPostcallTaskMapper).updateById(captor.capture());
-        WhPostcallTask saved = captor.getValue();
-        assertEquals("FAILED", saved.getStatus());
-        assertEquals("ASR_FAILED", saved.getErrorCode());
-        assertEquals(1, saved.getRetryCount());
-        assertNotNull(saved.getNextRetryTime());
-        long delta = saved.getNextRetryTime().getTime() - System.currentTimeMillis();
+        LambdaUpdateWrapper<WhPostcallTask> saved = captureTaskUpdate();
+        assertEquals("FAILED", setValue(saved, "status"));
+        assertEquals("ASR_FAILED", setValue(saved, "error_code"));
+        assertEquals(1, ((Number) setValue(saved, "retry_count")).intValue());
+        Object nextRetry = setValue(saved, "next_retry_time");
+        assertNotNull(nextRetry);
+        long delta = ((Date) nextRetry).getTime() - System.currentTimeMillis();
         assertTrue(delta > 50_000 && delta <= 61_000, "首次重试应约为 1 分钟后，实际 " + delta + "ms");
     }
 
@@ -243,10 +260,9 @@ class WhPostcallServiceImplTest {
         task.setMaxRetry(5);
         whPostcallService.executeTask(task);
 
-        ArgumentCaptor<WhPostcallTask> captor = ArgumentCaptor.forClass(WhPostcallTask.class);
-        verify(whPostcallTaskMapper).updateById(captor.capture());
-        assertEquals("DEAD", captor.getValue().getStatus());
-        assertNull(captor.getValue().getNextRetryTime());
+        LambdaUpdateWrapper<WhPostcallTask> saved = captureTaskUpdate();
+        assertEquals("DEAD", setValue(saved, "status"));
+        assertNull(setValue(saved, "next_retry_time"));
     }
 
     @Test
@@ -265,11 +281,10 @@ class WhPostcallServiceImplTest {
 
         whPostcallService.executeTask(task(13L, 1007L, "ASR"));
 
-        ArgumentCaptor<WhPostcallTask> captor = ArgumentCaptor.forClass(WhPostcallTask.class);
-        verify(whPostcallTaskMapper).updateById(captor.capture());
-        assertEquals("FAILED", captor.getValue().getStatus());
-        assertEquals("ASR_UNAVAILABLE", captor.getValue().getErrorCode());
-        assertNull(captor.getValue().getNextRetryTime());
+        LambdaUpdateWrapper<WhPostcallTask> saved = captureTaskUpdate();
+        assertEquals("FAILED", setValue(saved, "status"));
+        assertEquals("ASR_UNAVAILABLE", setValue(saved, "error_code"));
+        assertNull(setValue(saved, "next_retry_time"));
     }
 
     @Test
@@ -284,10 +299,9 @@ class WhPostcallServiceImplTest {
         whPostcallService.executeTask(task(14L, 1008L, "ERP_WRITEBACK"));
 
         verify(whErpWritebackClient, never()).push(anyString(), anyString());
-        ArgumentCaptor<WhPostcallTask> captor = ArgumentCaptor.forClass(WhPostcallTask.class);
-        verify(whPostcallTaskMapper).updateById(captor.capture());
-        assertEquals("SKIPPED", captor.getValue().getStatus());
-        assertEquals("ERP_DISABLED", captor.getValue().getErrorCode());
+        LambdaUpdateWrapper<WhPostcallTask> saved = captureTaskUpdate();
+        assertEquals("SKIPPED", setValue(saved, "status"));
+        assertEquals("ERP_DISABLED", setValue(saved, "error_code"));
     }
 
     @Test
@@ -330,10 +344,9 @@ class WhPostcallServiceImplTest {
         int handled = whPostcallService.compensate();
 
         assertEquals(1, handled);
-        ArgumentCaptor<WhPostcallTask> captor = ArgumentCaptor.forClass(WhPostcallTask.class);
-        verify(whPostcallTaskMapper).updateById(captor.capture());
-        assertEquals("PENDING", captor.getValue().getStatus());
-        assertNull(captor.getValue().getNextRetryTime());
+        LambdaUpdateWrapper<WhPostcallTask> saved = captureTaskUpdate();
+        assertEquals("PENDING", setValue(saved, "status"));
+        assertNull(setValue(saved, "next_retry_time"));
     }
 
     @Test
@@ -363,11 +376,92 @@ class WhPostcallServiceImplTest {
         Map<String, Object> result = whPostcallService.skip(1013L, "ERP_WRITEBACK", "ERP 未上线", 9L);
 
         assertEquals("SKIPPED", result.get("status"));
-        ArgumentCaptor<WhPostcallTask> captor = ArgumentCaptor.forClass(WhPostcallTask.class);
-        verify(whPostcallTaskMapper).updateById(captor.capture());
-        assertEquals("SKIPPED", captor.getValue().getStatus());
-        assertEquals("MANUAL_SKIP", captor.getValue().getErrorCode());
+        LambdaUpdateWrapper<WhPostcallTask> saved = captureTaskUpdate();
+        assertEquals("SKIPPED", setValue(saved, "status"));
+        assertEquals("MANUAL_SKIP", setValue(saved, "error_code"));
+        assertNull(setValue(saved, "next_retry_time"));
+        assertEquals(9L, ((Number) setValue(saved, "operator_id")).longValue());
         verify(whOperationAuditMapper).insert(any(com.huake.erp.wh.entity.WhOperationAudit.class));
+    }
+
+    @Test
+    @DisplayName("F1：手动重试清空 next_retry_time / error_code / 起止时间，立即可被调度")
+    void manualRetryClearsBackoff() {
+        WhCallRecord record = record(1020L, "CONNECTED", 30, "local:x");
+        when(whCallRecordMapper.selectById(1020L)).thenReturn(record);
+        WhPostcallTask failed = task(20L, 1020L, "ASR");
+        failed.setStatus("FAILED");
+        failed.setRetryCount(3);
+        failed.setNextRetryTime(new Date(System.currentTimeMillis() + 6 * 3600_000L));
+        failed.setErrorCode("ASR_FAILED");
+        failed.setErrorMsg("timeout");
+        failed.setStartTime(new Date());
+        failed.setFinishTime(new Date());
+        when(whPostcallTaskMapper.selectOne(any())).thenReturn(failed);
+
+        Map<String, Object> result = whPostcallService.retry(1020L, "ASR", 9L);
+
+        assertEquals("PENDING", result.get("status"));
+        LambdaUpdateWrapper<WhPostcallTask> saved = captureTaskUpdate();
+        assertEquals("PENDING", setValue(saved, "status"));
+        assertEquals(0, ((Number) setValue(saved, "retry_count")).intValue());
+        assertNull(setValue(saved, "next_retry_time"));
+        assertNull(setValue(saved, "error_code"));
+        assertNull(setValue(saved, "error_msg"));
+        assertNull(setValue(saved, "start_time"));
+        assertNull(setValue(saved, "finish_time"));
+        assertEquals("MANUAL", setValue(saved, "trigger_source"));
+    }
+
+    @Test
+    @DisplayName("F1：ERP 不可重试拒绝直接终态，清空重试时间且不再生成后续任务")
+    void erpRejectedStopsWithoutRequeue() {
+        defaultConfig();
+        WhCallRecord record = record(1021L, "CONNECTED", 30, "local:x");
+        record.setTargetType("CUSTOMER");
+        record.setTargetId(9001L);
+        record.setSummaryText("客户要求改天再联系");
+        when(whCallRecordMapper.selectById(1021L)).thenReturn(record);
+        when(whPostcallTaskMapper.claim(21L)).thenReturn(1);
+        when(whErpWritebackClient.enabled()).thenReturn(true);
+        when(whErpWritebackLogMapper.selectByHash(anyLong(), anyLong(), anyString())).thenReturn(null);
+        when(whErpWritebackClient.push(anyString(), anyString()))
+                .thenReturn(new WhErpWritebackClient.PushResult(false, false, 422, "字段校验失败"));
+
+        whPostcallService.executeTask(task(21L, 1021L, "ERP_WRITEBACK"));
+
+        LambdaUpdateWrapper<WhPostcallTask> saved = captureTaskUpdate();
+        assertEquals("FAILED", setValue(saved, "status"));
+        assertEquals("ERP_REJECTED", setValue(saved, "error_code"));
+        assertNull(setValue(saved, "next_retry_time"));
+        verify(whPostcallTaskMapper, never()).insertIgnore(any(WhPostcallTask.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    private LambdaUpdateWrapper<WhPostcallTask> captureTaskUpdate() {
+        ArgumentCaptor<LambdaUpdateWrapper<WhPostcallTask>> captor =
+                (ArgumentCaptor<LambdaUpdateWrapper<WhPostcallTask>>) (ArgumentCaptor<?>)
+                        ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(whPostcallTaskMapper).update(isNull(), captor.capture());
+        return captor.getValue();
+    }
+
+    /**
+     * 从 UpdateWrapper 的 SET 片段里取列值，用来断言 null 也被显式写入。
+     */
+    private static Object setValue(LambdaUpdateWrapper<WhPostcallTask> wrapper, String column) {
+        String sqlSet = wrapper.getSqlSet();
+        for (String segment : sqlSet.split(",")) {
+            String item = segment.trim();
+            if (!item.startsWith(column + "=")) {
+                continue;
+            }
+            int from = item.indexOf("paramNameValuePairs.") + "paramNameValuePairs.".length();
+            String paramName = item.substring(from, item.indexOf('}', from));
+            assertTrue(wrapper.getParamNameValuePairs().containsKey(paramName), "列 " + column + " 未带上参数");
+            return wrapper.getParamNameValuePairs().get(paramName);
+        }
+        throw new AssertionError("未显式 set 列 " + column + "，sqlSet=" + sqlSet);
     }
 
     private WhCallRecord record(Long id, String status, int duration, String recordingUrl) {

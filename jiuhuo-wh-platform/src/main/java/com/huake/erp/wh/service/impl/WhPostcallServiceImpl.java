@@ -261,7 +261,7 @@ public class WhPostcallServiceImpl implements WhPostcallService {
             if (result.outputJson != null) {
                 task.setOutputJson(result.outputJson);
             }
-            whPostcallTaskMapper.updateById(task);
+            saveTaskState(task, false);
             writeAttempt(task, STATUS_SUCCESS, result, durationMs);
             if (result.skipped && "NO_CHANGE".equals(result.errorCode)) {
                 cascade(task);
@@ -296,8 +296,38 @@ public class WhPostcallServiceImpl implements WhPostcallService {
             long backoff = BACKOFF_MINUTES[Math.min(retry - 1, BACKOFF_MINUTES.length - 1)];
             task.setNextRetryTime(new Date(now.getTime() + backoff * 60_000L));
         }
-        whPostcallTaskMapper.updateById(task);
+        saveTaskState(task, false);
         writeAttempt(task, STATUS_FAILED, result, durationMs);
+    }
+
+    /**
+     * 显式 set 任务状态列：updateById 会忽略 null，导致 next_retry_time / error_code 清不掉，
+     * 手动重试要等旧退避、不可重试的错误会被补偿扫描反复入队，所以这里统一用 UpdateWrapper 写。
+     */
+    private void saveTaskState(WhPostcallTask task, boolean withStartTime) {
+        LambdaUpdateWrapper<WhPostcallTask> update = new LambdaUpdateWrapper<>();
+        update.eq(WhPostcallTask::getId, task.getId())
+                .set(WhPostcallTask::getStatus, task.getStatus())
+                .set(WhPostcallTask::getRetryCount, task.getRetryCount())
+                .set(WhPostcallTask::getErrorCode, task.getErrorCode())
+                .set(WhPostcallTask::getErrorMsg, task.getErrorMsg())
+                .set(WhPostcallTask::getNextRetryTime, task.getNextRetryTime())
+                .set(WhPostcallTask::getFinishTime, task.getFinishTime())
+                .set(WhPostcallTask::getDurationMs, task.getDurationMs())
+                .set(WhPostcallTask::getUpdateTime, task.getUpdateTime() == null ? new Date() : task.getUpdateTime());
+        if (withStartTime) {
+            update.set(WhPostcallTask::getStartTime, task.getStartTime());
+        }
+        if (task.getOutputJson() != null) {
+            update.set(WhPostcallTask::getOutputJson, task.getOutputJson());
+        }
+        if (task.getOperatorId() != null) {
+            update.set(WhPostcallTask::getOperatorId, task.getOperatorId());
+        }
+        if (task.getTriggerSource() != null) {
+            update.set(WhPostcallTask::getTriggerSource, task.getTriggerSource());
+        }
+        whPostcallTaskMapper.update(null, update);
     }
 
     /**
@@ -895,7 +925,8 @@ public class WhPostcallServiceImpl implements WhPostcallService {
         task.setTriggerSource("MANUAL");
         task.setOperatorId(operatorId);
         task.setUpdateTime(new Date());
-        whPostcallTaskMapper.updateById(task);
+        // 手动重试必须立刻可执行：next_retry_time / error_code 要显式写成 null
+        saveTaskState(task, true);
         refreshRecordStatus(recordId, record.getTenantId());
         writeAudit("POSTCALL_RETRY", recordId, "手动重试后处理阶段 " + task.getStage());
         Map<String, Object> result = new LinkedHashMap<>(4);
@@ -958,7 +989,7 @@ public class WhPostcallServiceImpl implements WhPostcallService {
         task.setFinishTime(new Date());
         task.setOperatorId(operatorId);
         task.setUpdateTime(new Date());
-        whPostcallTaskMapper.updateById(task);
+        saveTaskState(task, false);
         refreshRecordStatus(recordId, record.getTenantId());
         writeAudit("POSTCALL_SKIP", recordId, "手动跳过后处理阶段 " + task.getStage() + "，原因：" + reason);
         Map<String, Object> result = new LinkedHashMap<>(4);
@@ -1025,7 +1056,7 @@ public class WhPostcallServiceImpl implements WhPostcallService {
                 task.setNextRetryTime(null);
                 task.setTriggerSource("SCHEDULE");
                 task.setUpdateTime(new Date());
-                whPostcallTaskMapper.updateById(task);
+                saveTaskState(task, false);
                 handled++;
             }
         }
