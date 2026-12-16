@@ -150,29 +150,28 @@ public class WhBillingService {
         String billingMode = rule == null ? MODE_MINUTE : modalOrDefault(rule.getBillingMode());
         boolean connected = isConnected(finalStatus, safeDuration);
         int globalStep = whLineSettings == null ? 6 : whLineSettings.billingStep();
+        if (globalStep <= 0 || globalStep >= 60) {
+            // 线路一期固定 6 秒切片；即使配置残留 60，也不允许回退到分钟粒度
+            globalStep = 6;
+        }
 
         int billableSec = 0;
         int billableSlices = 0;
         int billableMinutes = 0;
         BigDecimal amount = BigDecimal.ZERO;
         if (connected) {
-            if (globalStep == 60) {
-                // 回滚口径：不足一分钟按一分钟（仅影响新话单，历史不重算）
-                billableMinutes = safeDuration <= 0 ? 0 : (safeDuration + 59) / 60;
-                billableSec = billableMinutes * 60;
-                billableSlices = (billableSec + 5) / 6;
-                amount = new BigDecimal(billableMinutes).multiply(unitPrice);
-            } else {
-                int sliceStep = rule == null || rule.getBillStepSec() == null || rule.getBillStepSec() <= 0
-                        ? 6 : rule.getBillStepSec();
-                int minBillSec = rule == null || rule.getMinBillSec() == null ? 30 : Math.max(0, rule.getMinBillSec());
-                billableSec = Math.max(safeDuration, minBillSec);
-                billableSlices = (billableSec + sliceStep - 1) / sliceStep;
-                billableMinutes = (billableSec + 59) / 60;
-                BigDecimal pricePerSlice = unitPrice.multiply(new BigDecimal(sliceStep))
-                        .divide(new BigDecimal(60), 6, RoundingMode.HALF_UP);
-                amount = pricePerSlice.multiply(new BigDecimal(billableSlices));
+            int sliceStep = rule == null || rule.getBillStepSec() == null || rule.getBillStepSec() <= 0
+                    ? globalStep : rule.getBillStepSec();
+            if (sliceStep <= 0 || sliceStep >= 60) {
+                sliceStep = globalStep;
             }
+            int minBillSec = rule == null || rule.getMinBillSec() == null ? 30 : Math.max(0, rule.getMinBillSec());
+            billableSec = Math.max(safeDuration, minBillSec);
+            billableSlices = (billableSec + sliceStep - 1) / sliceStep;
+            billableMinutes = (billableSec + 59) / 60;
+            BigDecimal pricePerSlice = unitPrice.multiply(new BigDecimal(sliceStep))
+                    .divide(new BigDecimal(60), 6, RoundingMode.HALF_UP);
+            amount = pricePerSlice.multiply(new BigDecimal(billableSlices));
         }
         if (MODE_SEAT.equals(billingMode) || MODE_MONTHLY.equals(billingMode)) {
             // 坐席/包月模式：通话不单独收费，费用在月度账单中按坐席或包月计
