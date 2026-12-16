@@ -123,6 +123,9 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
             LambdaUpdateWrapper<WhCallRecord> update = new LambdaUpdateWrapper<>();
             update.in(WhCallRecord::getId, deletable).set(WhCallRecord::getDeleteFlag, 1);
             whCallRecordMapper.update(null, update);
+            // 唯一键包含 delete_flag：先把旧的软删转写行物理清掉，
+            // 否则「活跃行 df=0 + 旧软删行 df=1」并存时，下面把 df=0 改成 1 会撞唯一键
+            whTranscriptMapper.deleteSoftDeletedByCallRecordIds(deletable);
             // 同一通话的转写稿一并软删，避免详情仍能读到已删记录的转写
             LambdaUpdateWrapper<WhTranscript> tw = new LambdaUpdateWrapper<>();
             tw.in(WhTranscript::getCallRecordId, deletable)

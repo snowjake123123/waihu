@@ -7,6 +7,8 @@ import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.List;
+
 @Mapper
 public interface WhTranscriptMapper extends BaseMapper<WhTranscript> {
 
@@ -23,6 +25,20 @@ public interface WhTranscriptMapper extends BaseMapper<WhTranscript> {
     @Delete("DELETE FROM wh_transcript WHERE tenant_id = #{tenantId} "
             + "AND call_record_id = #{callRecordId} AND delete_flag = 1")
     int deleteSoftDeleted(@Param("tenantId") Long tenantId, @Param("callRecordId") Long callRecordId);
+
+    /**
+     * 批量软删通话前，物理清理这些通话已存在的软删转写行。
+     *
+     * <p>唯一键包含 delete_flag，活跃行(df=0)与软删行(df=1)并存时，
+     * 直接把活跃行改成 df=1 会撞唯一键，必须先移除旧的 df=1 行。</p>
+     *
+     * @param callRecordIds 通话记录 id 列表
+     * @return 删除行数
+     */
+    @Delete("<script>DELETE FROM wh_transcript WHERE delete_flag = 1 AND call_record_id IN "
+            + "<foreach collection='callRecordIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>"
+            + "</script>")
+    int deleteSoftDeletedByCallRecordIds(@Param("callRecordIds") List<Long> callRecordIds);
 
     /**
      * 幂等插入转写占位记录。
