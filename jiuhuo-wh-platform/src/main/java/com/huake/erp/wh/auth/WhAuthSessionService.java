@@ -75,11 +75,16 @@ public class WhAuthSessionService {
         if (code == null || !CODE_PATTERN.matcher(code.trim()).matches()) {
             return null;
         }
-        String erpToken = stringRedisTemplate.opsForValue().getAndDelete(CODE_KEY_PREFIX + code.trim());
-        if (erpToken == null || erpToken.trim().isEmpty()) {
+        try {
+            String erpToken = stringRedisTemplate.opsForValue().getAndDelete(CODE_KEY_PREFIX + code.trim());
+            if (erpToken == null || erpToken.trim().isEmpty()) {
+                return null;
+            }
+            return erpToken;
+        } catch (Exception e) {
+            log.warn("消费入口 code 失败：{}", e.getMessage());
             return null;
         }
-        return erpToken;
     }
 
     /**
@@ -105,11 +110,17 @@ public class WhAuthSessionService {
         if (sid == null || !CODE_PATTERN.matcher(sid.trim()).matches()) {
             return null;
         }
-        String erpToken = stringRedisTemplate.opsForValue().get(SESSION_KEY_PREFIX + sid.trim());
-        if (erpToken == null || erpToken.trim().isEmpty()) {
+        try {
+            String erpToken = stringRedisTemplate.opsForValue().get(SESSION_KEY_PREFIX + sid.trim());
+            if (erpToken == null || erpToken.trim().isEmpty()) {
+                return null;
+            }
+            return erpToken;
+        } catch (Exception e) {
+            // Redis 不可用时按未登录处理，避免拦截器抛出 500 把整站打挂
+            log.warn("读取会话票据失败：{}", e.getMessage());
             return null;
         }
-        return erpToken;
     }
 
     /**

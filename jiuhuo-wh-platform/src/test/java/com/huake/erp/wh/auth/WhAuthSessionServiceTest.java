@@ -87,6 +87,16 @@ class WhAuthSessionServiceTest {
     }
 
     @Test
+    @DisplayName("Redis 故障时按未登录处理，不把异常抛给拦截器")
+    void redisFailureDegradesToUnauthenticated() {
+        when(valueOperations.getAndDelete(anyString())).thenThrow(new RuntimeException("redis down"));
+        assertNull(whAuthSessionService.consumeEntryCode("a".repeat(43)));
+
+        when(valueOperations.get(anyString())).thenThrow(new RuntimeException("redis down"));
+        assertNull(whAuthSessionService.resolveSession("b".repeat(43)));
+    }
+
+    @Test
     @DisplayName("退出登录删除服务端票据")
     void destroysSession() {
         String sid = whAuthSessionService.createSession("erp-token");
