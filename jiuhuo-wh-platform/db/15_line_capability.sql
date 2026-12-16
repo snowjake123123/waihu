@@ -48,10 +48,10 @@ CREATE TABLE IF NOT EXISTS `wh_line` (
   `update_by` bigint DEFAULT NULL,
   `update_time` datetime DEFAULT NULL,
   `delete_flag` tinyint NOT NULL DEFAULT '0',
+  `active_line_code` varchar(64) GENERATED ALWAYS AS (CASE WHEN `delete_flag` = 0 THEN `line_code` ELSE NULL END) STORED COMMENT '仅未删除行参与唯一约束',
   PRIMARY KEY (`id`),
-  -- 注意：逻辑删除下 (line_code, delete_flag) 唯一键会在“删除-重建-再删除”时冲突，
-  -- 这里改为普通索引，编码唯一性由服务层显式校验（可重复执行更安全）。
-  KEY `idx_line_code` (`line_code`),
+  -- 逻辑删除安全唯一键：删除后 active_line_code 为 NULL，可重复创建同一编码
+  UNIQUE KEY `uk_line_code_active` (`active_line_code`),
   KEY `idx_line_tenant_org` (`tenant_id`,`org_id`,`status`),
   KEY `idx_line_group` (`group_id`,`group_role`,`priority`),
   KEY `idx_line_account` (`account_id`),
@@ -75,8 +75,9 @@ CREATE TABLE IF NOT EXISTS `wh_line_number` (
   `create_time` datetime DEFAULT CURRENT_TIMESTAMP,
   `update_time` datetime DEFAULT NULL,
   `delete_flag` tinyint NOT NULL DEFAULT '0',
+  `active_phone_no` varchar(32) GENERATED ALWAYS AS (CASE WHEN `delete_flag` = 0 THEN `phone_no` ELSE NULL END) STORED COMMENT '仅未删除行参与唯一约束',
   PRIMARY KEY (`id`),
-  KEY `idx_number_phone` (`phone_no`),
+  UNIQUE KEY `uk_number_active` (`active_phone_no`),
   KEY `idx_number_line_status` (`line_id`,`status`,`is_default`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='线路号码池';
 
