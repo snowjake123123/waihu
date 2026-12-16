@@ -45,6 +45,10 @@ public class WhCallRecord extends BaseModel {
     @TableField(value = "call_end_time")
     private Date callEndTime;
 
+    @ApiModelProperty(value = "接通时间（服务端计时基准，空表示未接通）")
+    @TableField(value = "answer_time")
+    private Date answerTime;
+
     @ApiModelProperty(value = "主叫人id")
     @TableField(value = "caller_user_id")
     private Long callerUserId;
@@ -73,7 +77,7 @@ public class WhCallRecord extends BaseModel {
     @TableField(value = "target_company")
     private String targetCompany;
 
-    @ApiModelProperty(value = "档案归属：CUSTOMER/SUPPLIER/LOGISTICS/OTHER")
+    @ApiModelProperty(value = "档案归属：CUSTOMER/SUPPLIER/LOGISTICS/OTHER（历史 CARRIER→LOGISTICS、DEALINGS→OTHER）")
     @TableField(value = "target_type")
     private String targetType;
 

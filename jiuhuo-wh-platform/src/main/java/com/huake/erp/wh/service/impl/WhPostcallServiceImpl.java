@@ -27,6 +27,7 @@ import com.huake.erp.wh.service.WhPostcallService;
 import com.huake.erp.wh.support.WhErpWritebackClient;
 import com.huake.erp.wh.support.WhRecordingLocalizer;
 import com.huake.erp.wh.support.WhRecordingStore;
+import com.huake.erp.wh.support.WhTargetType;
 import com.huake.erp.wh.vo.req.WhPostcallPageReqVo;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -516,7 +517,7 @@ public class WhPostcallServiceImpl implements WhPostcallService {
         if (record == null) {
             return StageResult.skipped("TARGET_NOT_EXIST", "通话记录已删除");
         }
-        if (record.getTargetId() == null || "OTHER".equals(record.getTargetType())) {
+        if (record.getTargetId() == null || WhTargetType.isOther(record.getTargetType())) {
             return StageResult.skipped("TARGET_NOT_EXIST", "公共外呼/未建档，无需写回档案");
         }
         boolean requireSummary = boolConfig("postcall.erp.requireSummary", true);
@@ -922,6 +923,8 @@ public class WhPostcallServiceImpl implements WhPostcallService {
         task.setErrorMsg(null);
         task.setFinishTime(null);
         task.setStartTime(null);
+        // 手动重试是新一轮执行：上一轮的耗时不能留到本次执行前展示
+        task.setDurationMs(null);
         task.setTriggerSource("MANUAL");
         task.setOperatorId(operatorId);
         task.setUpdateTime(new Date());

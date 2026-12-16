@@ -41,7 +41,7 @@ public class WhCallRecordPageRespVo {
     @ApiModelProperty(value = "对方公司名称")
     private String targetCompany;
 
-    @ApiModelProperty(value = "档案归属：CUSTOMER/SUPPLIER/LOGISTICS/OTHER")
+    @ApiModelProperty(value = "档案归属：CUSTOMER/SUPPLIER/LOGISTICS/OTHER（历史 CARRIER/DEALINGS 读取兼容）")
     private String targetType;
 
     @ApiModelProperty(value = "通话时长（秒）")

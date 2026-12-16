@@ -31,7 +31,10 @@ public class WhWebConfig implements WebMvcConfigurer {
             "/error",
             "/wh/open/**",
             // 历史线路可能是按旧地址配置的，保留免登录入口（同样走签名校验）
-            "/wh/call/cdr-callback"
+            "/wh/call/cdr-callback",
+            // 一次性 code 换发会话 / 退出登录：换发前本来就没有登录态
+            "/wh/auth/exchange",
+            "/wh/auth/logout"
     };
 
     @Resource

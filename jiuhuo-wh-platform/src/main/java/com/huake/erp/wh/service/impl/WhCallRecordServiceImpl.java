@@ -21,6 +21,7 @@ import com.huake.erp.wh.service.WhAiAnalysisService;
 import com.huake.erp.wh.service.WhCallRecordService;
 import com.huake.erp.wh.service.support.WhDataScopeHelper;
 import com.huake.erp.wh.support.WhRecordingStore;
+import com.huake.erp.wh.support.WhTargetType;
 import com.huake.erp.wh.vo.req.WhCallRecordPageReqVo;
 import com.huake.erp.wh.vo.resp.WhCallRecordDetailRespVo;
 import com.huake.erp.wh.vo.resp.WhCallRecordPageRespVo;
@@ -447,7 +448,7 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
         result.put("summaryCode", code);
         result.put("summaryText", text);
         result.put("aiGenerated", aiGenerated);
-        result.put("canWriteFollowUp", record.getTargetId() != null || "OTHER".equals(record.getTargetType()));
+        result.put("canWriteFollowUp", record.getTargetId() != null || WhTargetType.isOther(record.getTargetType()));
         return BaseResult.ofSuccess(result);
     }
 
@@ -480,7 +481,7 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
             log.setOperatorName(user.getRealName());
         }
         // 档案归属为其他（公共外呼）时不强制写入档案，仅登记
-        if ("OTHER".equals(record.getTargetType()) || record.getTargetId() == null) {
+        if (WhTargetType.isOther(record.getTargetType()) || record.getTargetId() == null) {
             log.setStatus("SUCCESS");
             log.setFailReason("公共外呼/未建档，仅登记跟进文本，不写入档案");
         } else {
@@ -537,7 +538,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
         if (record == null) {
             return BaseResult.ofFail(4600, "通话记录不存在");
         }
-        String targetType = body.get("targetType") == null ? "CUSTOMER" : body.get("targetType").toString();
+        String targetType = body.get("targetType") == null
+                ? WhTargetType.CUSTOMER : WhTargetType.normalize(body.get("targetType").toString());
         Long targetId = body.get("targetId") == null ? null : Long.parseLong(body.get("targetId").toString());
         if (targetId == null) {
             return BaseResult.ofFail(4600, "请选择要挂靠的档案");
@@ -668,7 +670,7 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
         if (targetId != null) {
             wrapper.eq(WhCallRecord::getTargetId, targetId);
             if (StringUtils.hasText(targetType)) {
-                wrapper.eq(WhCallRecord::getTargetType, targetType);
+                wrapper.in(WhCallRecord::getTargetType, (Object[]) WhTargetType.queryValues(targetType));
             }
         } else {
             wrapper.eq(WhCallRecord::getCalleePhone, calleePhone);
@@ -837,7 +839,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
                     .or().like(WhCallRecord::getCallNo, reqVo.getKeyword()));
         }
         if (StringUtils.hasText(reqVo.getTargetType())) {
-            wrapper.eq(WhCallRecord::getTargetType, reqVo.getTargetType());
+            // 档案归属统一口径：历史 CARRIER / DEALINGS 一并命中
+            wrapper.in(WhCallRecord::getTargetType, (Object[]) WhTargetType.queryValues(reqVo.getTargetType()));
         }
         if (StringUtils.hasText(reqVo.getStatus())) {
             wrapper.eq(WhCallRecord::getStatus, reqVo.getStatus());
@@ -935,16 +938,7 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     }
 
     private String targetTypeText(String type) {
-        if ("CUSTOMER".equals(type)) {
-            return "客户";
-        }
-        if ("SUPPLIER".equals(type)) {
-            return "供应商";
-        }
-        if ("LOGISTICS".equals(type)) {
-            return "物流服务商";
-        }
-        return "其他";
+        return WhTargetType.label(type);
     }
 
     /**
@@ -954,20 +948,7 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
         if (!StringUtils.hasText(type)) {
             return "";
         }
-        switch (type) {
-            case "CUSTOMER":
-                return "客户";
-            case "SUPPLIER":
-                return "供货商";
-            case "CARRIER":
-                return "承运商";
-            case "DEALINGS":
-                return "服务商";
-            case "LOGISTICS":
-                return "物流服务商";
-            default:
-                return "其他";
-        }
+        return WhTargetType.label(type);
     }
 
     /**

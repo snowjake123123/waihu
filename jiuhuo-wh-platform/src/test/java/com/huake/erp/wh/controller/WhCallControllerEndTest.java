@@ -1,0 +1,213 @@
+package com.huake.erp.wh.controller;
+
+import com.huake.erp.common.tools.util.SecurityUtil;
+import com.huake.erp.model.base.response.BaseResult;
+import com.huake.erp.security.model.SecurityUserInfo;
+import com.huake.erp.wh.auth.WhAdminGuard;
+import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
+import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
+import com.huake.erp.wh.dao.mapper.WhCallTaskMapper;
+import com.huake.erp.wh.dao.mapper.WhConfigMapper;
+import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
+import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
+import com.huake.erp.wh.entity.WhCallRecord;
+import com.huake.erp.wh.platform.WhPlatformFactory;
+import com.huake.erp.wh.platform.WhPlatformResolver;
+import com.huake.erp.wh.service.WhBillingService;
+import com.huake.erp.wh.service.WhLineRoutingService;
+import com.huake.erp.wh.service.WhPostcallService;
+import com.huake.erp.wh.service.WhRestrictedPhoneService;
+import com.huake.erp.wh.service.WhSeatService;
+import com.huake.erp.wh.support.WhCallNoGenerator;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.math.BigDecimal;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 挂断接口防篡改：不采信客户端时长、非法状态拒绝、重复挂断幂等、非本人拒绝
+ *
+ * @author mcf
+ */
+@ExtendWith(MockitoExtension.class)
+class WhCallControllerEndTest {
+
+    @Mock
+    private WhCallNoGenerator whCallNoGenerator;
+
+    @Mock
+    private WhCallRecordMapper whCallRecordMapper;
+
+    @Mock
+    private WhPhoneAuthMapper whPhoneAuthMapper;
+
+    @Mock
+    private WhConfigMapper whConfigMapper;
+
+    @Mock
+    private WhTranscriptMapper whTranscriptMapper;
+
+    @Mock
+    private WhCallTaskCustomerMapper whCallTaskCustomerMapper;
+
+    @Mock
+    private WhCallTaskMapper whCallTaskMapper;
+
+    @Mock
+    private WhSeatService whSeatService;
+
+    @Mock
+    private WhPlatformFactory whPlatformFactory;
+
+    @Mock
+    private WhPlatformResolver whPlatformResolver;
+
+    @Mock
+    private WhBillingService whBillingService;
+
+    @Mock
+    private WhLineRoutingService whLineRoutingService;
+
+    @Mock
+    private WhRestrictedPhoneService whRestrictedPhoneService;
+
+    @Mock
+    private WhPostcallService whPostcallService;
+
+    @Mock
+    private WhAdminGuard whAdminGuard;
+
+    @InjectMocks
+    private WhCallController whCallController;
+
+    @BeforeEach
+    void setUp() {
+        SecurityUserInfo user = new SecurityUserInfo();
+        user.setUserId(7L);
+        user.setTenantId(88L);
+        user.setRealName("张三");
+        SecurityUtil.setUser(user);
+
+        lenient().when(whPlatformResolver.config(anyString(), anyString()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+        lenient().when(whBillingService.settle(any(), anyString(), anyInt(), any(), any()))
+                .thenReturn(new BigDecimal("0.30"));
+        lenient().when(whCallTaskCustomerMapper.selectList(any())).thenReturn(Collections.emptyList());
+        lenient().when(whSeatService.findByUserId(anyLong())).thenReturn(null);
+        lenient().when(whAdminGuard.isPlatformAdmin()).thenReturn(false);
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityUtil.clear();
+    }
+
+    private WhCallRecord record(long id, String status, int durationSec) {
+        WhCallRecord record = new WhCallRecord();
+        record.setId(id);
+        record.setCallerUserId(7L);
+        record.setTenantId(88L);
+        record.setCallNo("WH-1");
+        record.setStatus(status);
+        record.setDurationSec(durationSec);
+        record.setCallTime(new Date(System.currentTimeMillis() - 90_000));
+        record.setPlatformType("MOCK");
+        record.setFee(BigDecimal.ZERO);
+        return record;
+    }
+
+    @Test
+    @DisplayName("客户端上报 9999 秒被忽略，按服务端时间计算")
+    void ignoresClientDuration() {
+        WhCallRecord record = record(1L, "DIALING", 0);
+        when(whCallRecordMapper.selectById(1L)).thenReturn(record);
+
+        Map<String, Object> body = new HashMap<>(4);
+        body.put("durationSec", 9999);
+        body.put("duration", 9999);
+        body.put("status", "connected");
+
+        BaseResult<WhCallRecord> result = whCallController.end(1L, body);
+
+        assertEquals(200, result.getCode());
+        assertEquals("CONNECTED", result.getData().getStatus());
+        int serverDuration = result.getData().getDurationSec();
+        assertTrue(serverDuration >= 85 && serverDuration <= 95, "服务端计时约 90 秒，实际 " + serverDuration);
+        assertNotNull(result.getData().getAnswerTime());
+        verify(whBillingService).settle(any(), eq("CONNECTED"), eq(serverDuration), eq(88L), any());
+        verify(whCallRecordMapper).updateById(any(WhCallRecord.class));
+    }
+
+    @Test
+    @DisplayName("非法状态直接拒绝，不更新记录、不计费")
+    void rejectsIllegalStatus() {
+        when(whCallRecordMapper.selectById(2L)).thenReturn(record(2L, "DIALING", 0));
+
+        Map<String, Object> body = new HashMap<>(2);
+        body.put("status", "TAMPERED");
+
+        BaseResult<WhCallRecord> result = whCallController.end(2L, body);
+
+        assertEquals(4600, result.getCode());
+        verify(whCallRecordMapper, never()).updateById(any(WhCallRecord.class));
+        verify(whBillingService, never()).settle(any(), anyString(), anyInt(), any(), any());
+    }
+
+    @Test
+    @DisplayName("已结束通话重复挂断幂等：原样返回，不重算费用")
+    void repeatedEndIsIdempotent() {
+        WhCallRecord record = record(3L, "CONNECTED", 60);
+        record.setCallEndTime(new Date());
+        when(whCallRecordMapper.selectById(3L)).thenReturn(record);
+
+        Map<String, Object> body = new HashMap<>(2);
+        body.put("durationSec", 9999);
+        body.put("status", "CONNECTED");
+
+        BaseResult<WhCallRecord> result = whCallController.end(3L, body);
+
+        assertEquals(200, result.getCode());
+        assertEquals(60, result.getData().getDurationSec());
+        verify(whCallRecordMapper, never()).updateById(any(WhCallRecord.class));
+        verify(whBillingService, never()).settle(any(), anyString(), anyInt(), any(), any());
+    }
+
+    @Test
+    @DisplayName("非本人发起的通话不允许挂断")
+    void rejectsOtherAgentsCall() {
+        WhCallRecord record = record(4L, "DIALING", 0);
+        record.setCallerUserId(9L);
+        when(whCallRecordMapper.selectById(4L)).thenReturn(record);
+
+        Map<String, Object> body = new HashMap<>(2);
+        body.put("status", "CONNECTED");
+
+        BaseResult<WhCallRecord> result = whCallController.end(4L, body);
+
+        assertEquals(4600, result.getCode());
+        verify(whCallRecordMapper, never()).updateById(any(WhCallRecord.class));
+    }
+}

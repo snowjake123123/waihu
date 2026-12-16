@@ -34,7 +34,7 @@ public class WhErpWritebackLog implements Serializable {
     @TableField(value = "call_record_id")
     private Long callRecordId;
 
-    @ApiModelProperty(value = "写回对象：CUSTOMER/SUPPLIER/LOGISTICS/OTHER")
+    @ApiModelProperty(value = "写回对象：CUSTOMER/SUPPLIER/LOGISTICS/OTHER（历史 CARRIER/DEALINGS 读取兼容）")
     @TableField(value = "target_type")
     private String targetType;
 

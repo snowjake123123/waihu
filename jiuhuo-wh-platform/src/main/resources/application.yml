@@ -52,12 +52,20 @@ mybatis-plus:
 wh:
   auth:
     redis-key-prefix: "jh_erp:ten:access_user:"
+    # 浏览器会话票据有效期（秒）：HttpOnly Cookie 只存随机票据，ERP 令牌留在 Redis
+    session-ttl-seconds: ${WH_SESSION_TTL_SECONDS:28800}
+    # 一次性入口 code 有效期（秒）：ERP 入口跳转用 ?code=xxx 换发会话
+    entry-code-ttl-seconds: ${WH_ENTRY_CODE_TTL_SECONDS:60}
+    # 兼容旧入口 ?token=xxx：只用于当次换发会话，不写浏览器；ERP 切换后置 false 彻底关闭
+    legacy-token-entry: ${WH_LEGACY_TOKEN_ENTRY:true}
     # 免登录访问的路径（与代码内置默认白名单合并，开放回调必须在这里）
     exclude-paths:
       - /actuator/**
       - /error
       - /wh/open/**
       - /wh/call/cdr-callback
+      - /wh/auth/exchange
+      - /wh/auth/logout
   # 线路平台 CDR 开放回调
   open:
     callback:

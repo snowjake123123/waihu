@@ -16,6 +16,7 @@ import com.huake.erp.wh.entity.WhCallRecord;
 import com.huake.erp.wh.entity.WhCustomerProblem;
 import com.huake.erp.wh.entity.WhTranscript;
 import com.huake.erp.wh.service.WhAiAnalysisService;
+import com.huake.erp.wh.support.WhTargetType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -435,16 +436,7 @@ public class WhAiAnalysisServiceImpl implements WhAiAnalysisService {
     }
 
     private String targetTypeText(String type) {
-        if ("CUSTOMER".equals(type)) {
-            return "客户";
-        }
-        if ("SUPPLIER".equals(type)) {
-            return "供应商";
-        }
-        if ("LOGISTICS".equals(type)) {
-            return "物流服务商";
-        }
-        return "其他";
+        return WhTargetType.label(type);
     }
 
     private String buildSummaryCode(WhCallRecord record) {

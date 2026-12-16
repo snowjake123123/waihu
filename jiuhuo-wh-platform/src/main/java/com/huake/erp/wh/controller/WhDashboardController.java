@@ -16,6 +16,7 @@ import com.huake.erp.wh.entity.WhCallRecord;
 import com.huake.erp.wh.entity.WhCustomerProblem;
 import com.huake.erp.wh.entity.WhFollowupLog;
 import com.huake.erp.wh.entity.WhPhoneAuth;
+import com.huake.erp.wh.support.WhTargetType;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import org.springframework.util.StringUtils;
@@ -199,7 +200,7 @@ public class WhDashboardController {
         }
 
         Map<String, Stat> dimStats = new LinkedHashMap<>();
-        for (String type : new String[]{"CUSTOMER", "SUPPLIER", "LOGISTICS", "OTHER"}) {
+        for (String type : new String[]{WhTargetType.CUSTOMER, WhTargetType.SUPPLIER, WhTargetType.LOGISTICS, WhTargetType.OTHER}) {
             dimStats.put(type, new Stat(type, dimensionName(type)));
         }
         Map<String, Stat> agentStats = new LinkedHashMap<>();
@@ -207,7 +208,8 @@ public class WhDashboardController {
         Stat total = new Stat(null, null);
         Set<String> customerKeys = new LinkedHashSet<>();
         for (WhCallRecord record : records) {
-            String type = record.getTargetType() == null ? "OTHER" : record.getTargetType();
+            // 档案归属按统一口径归一，历史 CARRIER / DEALINGS 也能落到正确维度
+            String type = WhTargetType.normalize(record.getTargetType());
             Stat dim = dimStats.get(type);
             if (dim == null) {
                 dim = dimStats.get("OTHER");
@@ -375,16 +377,7 @@ public class WhDashboardController {
     }
 
     private String dimensionName(String type) {
-        if ("CUSTOMER".equals(type)) {
-            return "客户";
-        }
-        if ("SUPPLIER".equals(type)) {
-            return "供应商";
-        }
-        if ("LOGISTICS".equals(type)) {
-            return "物流服务商";
-        }
-        return "其他（未建档/公共外呼）";
+        return WhTargetType.isOther(type) ? "其他（未建档/公共外呼）" : WhTargetType.label(type);
     }
 
     @GetMapping("/problem-category")

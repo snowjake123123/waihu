@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS `wh_postcall_attempt` (
 CREATE TABLE IF NOT EXISTS `wh_erp_writeback_log` (
   `id` bigint NOT NULL COMMENT '主键',
   `call_record_id` bigint NOT NULL,
-  `target_type` varchar(20) NOT NULL COMMENT '写回对象：CUSTOMER/SUPPLIER/LOGISTICS/OTHER',
+  `target_type` varchar(20) NOT NULL COMMENT '写回对象：CUSTOMER/SUPPLIER/LOGISTICS/OTHER（历史 CARRIER/DEALINGS 读取兼容）',
   `target_id` bigint NOT NULL COMMENT '档案id',
   `payload_json` json DEFAULT NULL COMMENT '实际写回的字段',
   `payload_hash` varchar(64) NOT NULL COMMENT '字段指纹，用于重复写回判定',
