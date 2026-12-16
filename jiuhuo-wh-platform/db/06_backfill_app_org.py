@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import pymysql
-WH = dict(host='10.0.0.100', port=3306, user='wh_platform', password='Wh@2025#platform', db='jh-wh', charset='utf8mb4')
-ERP = dict(host='10.0.0.10', port=6033, user='erp-test', password='QLtest@2025', db='jh-erp-tmp3', charset='utf8mb4')
+WH = dict(host='<db-host>', port=3306, user='wh_platform', password='<db-password>', db='jh-wh', charset='utf8mb4')
+ERP = dict(host='<erp-db-host>', port=6033, user='erp-test', password='<erp-db-password>', db='jh-erp-tmp3', charset='utf8mb4')
 
 erp = pymysql.connect(**ERP)
 ecur = erp.cursor()

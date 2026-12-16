@@ -3,14 +3,14 @@
 import paramiko
 
 attempts = [
-    ("erp-test", "QLtest@2025"),
-    ("mysql", "QL@2025#mysql"),
+    ("erp-test", "<erp-db-password>"),
+    ("mysql", "<mysql-root-password>"),
 ]
 for user, pwd in attempts:
     c = paramiko.SSHClient()
     c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
-        c.connect("10.0.0.10", port=22, username=user, password=pwd, timeout=10,
+        c.connect("<erp-db-host>", port=22, username=user, password=pwd, timeout=10,
                   allow_agent=False, look_for_keys=False)
         print("[OK] SSH %s 登录成功" % user)
         _, out, _ = c.exec_command("hostname; whoami; id", timeout=15)

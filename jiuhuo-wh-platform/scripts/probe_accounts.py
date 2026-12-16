@@ -2,15 +2,15 @@
 import pymysql
 
 CANDS = [
-    ("erp-client", "QLerp@2025"),
-    ("jh_root", "Jh!@#$%^"),
-    ("jh_dev", "Jh!@#$%^"),
-    ("jh_uat", "Jh_uat!@#$%^"),
-    ("erp-test", "QLtest@2025"),
+    ("erp-client", "<erp-client-password>"),
+    ("jh_root", "<dev-db-password>"),
+    ("jh_dev", "<dev-db-password>"),
+    ("jh_uat", "<uat-db-password>"),
+    ("erp-test", "<erp-db-password>"),
 ]
 for user, pwd in CANDS:
     try:
-        c = pymysql.connect(host="10.0.0.10", port=6033, user=user, password=pwd,
+        c = pymysql.connect(host="<erp-db-host>", port=6033, user=user, password=pwd,
                             connect_timeout=8, charset="utf8mb4")
         cur = c.cursor()
         cur.execute("SELECT CURRENT_USER()")

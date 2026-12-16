@@ -3,18 +3,18 @@
 import pymysql
 
 combos = [
-    ("root", "QLtest@2025"),
+    ("root", "<erp-db-password>"),
     ("root", ""),
-    ("proxysql", "QL@2025#mysql"),
+    ("proxysql", "<mysql-root-password>"),
     ("proxysql", "proxysql"),
-    ("admin", "QL@2025#mysql"),
-    ("mysql", "QL@2025#mysql"),
-    ("wh_platform", "QL@2025#mysql"),
-    ("jiuhuo", "QL@2025#mysql"),
+    ("admin", "<mysql-root-password>"),
+    ("mysql", "<mysql-root-password>"),
+    ("wh_platform", "<mysql-root-password>"),
+    ("jiuhuo", "<mysql-root-password>"),
 ]
 for user, pwd in combos:
     try:
-        conn = pymysql.connect(host="10.0.0.10", port=6033, user=user, password=pwd, connect_timeout=6)
+        conn = pymysql.connect(host="<erp-db-host>", port=6033, user=user, password=pwd, connect_timeout=6)
         cur = conn.cursor()
         cur.execute("SELECT CURRENT_USER()")
         print("[OK] 6033 %s / [%s] -> %s" % (user, pwd, cur.fetchone()[0]))

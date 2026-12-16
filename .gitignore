@@ -49,6 +49,13 @@ out/
 .env.local
 .env.*.local
 
+# 本地联调配置（含数据库口令、内网地址，禁止入库）
+application-local.yml
+application-local.yaml
+**/application-local.yml
+**/application-local.yaml
+!**/application-local.yml.example
+
 # npm cache directory
 .npm
 *.tgz

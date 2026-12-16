@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
 import com.huake.erp.common.context.TenantIgnoreContext;
 import com.huake.erp.common.tools.util.SecurityUtil;
 import com.huake.erp.security.model.SecurityUserInfo;
+import com.huake.erp.wh.platform.WhPlatformResolver;
 import lombok.extern.slf4j.Slf4j;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.LongValue;
@@ -206,6 +207,11 @@ public class WhTenantLineHandler implements TenantLineHandler {
     );
     @Override
     public Expression getTenantId() {
+        // 回调、定时任务等无登录态入口会显式绑定租户，绑定值优先于登录态
+        Long boundTenantId = WhPlatformResolver.boundTenantId();
+        if (boundTenantId != null) {
+            return new LongValue(boundTenantId);
+        }
         SecurityUserInfo user = SecurityUtil.getUser();
         Long tenantId = user == null ? null : user.getTenantId();
         return new LongValue(tenantId == null ? 0L : tenantId);
@@ -220,7 +226,8 @@ public class WhTenantLineHandler implements TenantLineHandler {
      * 需要忽略租户条件的表
      * 1. 平台运营表：账号、应用、计费规则、用量、账单，租户条件由业务代码显式传入
      * 2. 系统公共表：菜单、字典、租户、物流公司等本身不带 tenant_id
-     * 3. 无登录态场景（定时任务、开放接口）：整条 SQL 不做租户隔离
+     * 3. 显式绑定租户（回调/定时任务）时不再整体豁免，只有公共表继续豁免，避免跨租户读写
+     * 4. 无登录态且未绑定租户的其它场景保持原行为（整体豁免），平台运营的后台任务依赖该行为
      *
      * @param tableName 表名
      */
@@ -229,14 +236,17 @@ public class WhTenantLineHandler implements TenantLineHandler {
         if (TenantIgnoreContext.isIgnored()) {
             return true;
         }
-        SecurityUserInfo user = SecurityUtil.getUser();
-        if (user == null || user.getTenantId() == null) {
-            return true;
-        }
         if (tableName == null || tableName.isEmpty()) {
             return false;
         }
         String name = tableName.indexOf('`') >= 0 ? tableName.replace("`", "") : tableName;
+        if (WhPlatformResolver.boundTenantId() != null) {
+            return TABLE.contains(name);
+        }
+        SecurityUserInfo user = SecurityUtil.getUser();
+        if (user == null || user.getTenantId() == null) {
+            return true;
+        }
         return TABLE.contains(name);
     }
 }

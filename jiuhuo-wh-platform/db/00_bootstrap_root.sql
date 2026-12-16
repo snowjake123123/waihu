@@ -4,10 +4,10 @@
 -- 为什么需要这一份：应用账号 erp-test 在 ProxySQL(6033) 上只有库级授权，
 -- 无 CREATE DATABASE；本公司网络只暴露 6033（ProxySQL），3306 对内网客户端
 -- 不开放，ProxySQL 的 users 表里也没有 root。因此建库只能在 MySQL 所在
--- 主机（mysql-master / 10.0.0.10）本机用 root 执行。
+-- 主机（mysql-master / <erp-db-host>）本机用 root 执行。
 --
--- 执行方式（在 10.0.0.10 本机）：
---   mysql -uroot -p'QL@2025#mysql' < 00_bootstrap_root.sql
+-- 执行方式（在 <erp-db-host> 本机）：
+--   mysql -uroot -p'<mysql-root-password>' < 00_bootstrap_root.sql
 --
 -- 执行完成后，后续 02_schema / 03_migrate / 04_verify 可由应用侧
 -- 通过 erp-test@6033 自动跑完（本脚本已给 erp-test 授权本库）。
@@ -19,8 +19,8 @@ CREATE DATABASE IF NOT EXISTS `jiuhuo_wh`
     COLLATE utf8mb4_0900_ai_ci;
 
 -- 2. 建独立应用账号（部署到生产时请替换密码）
-CREATE USER IF NOT EXISTS 'wh_platform'@'%' IDENTIFIED BY 'Wh@2025#platform';
-ALTER USER 'wh_platform'@'%' IDENTIFIED BY 'Wh@2025#platform';
+CREATE USER IF NOT EXISTS 'wh_platform'@'%' IDENTIFIED BY '<db-password>';
+ALTER USER 'wh_platform'@'%' IDENTIFIED BY '<db-password>';
 GRANT ALL PRIVILEGES ON `jiuhuo_wh`.* TO 'wh_platform'@'%';
 
 -- 3. 兼容 ProxySQL 的过渡授权

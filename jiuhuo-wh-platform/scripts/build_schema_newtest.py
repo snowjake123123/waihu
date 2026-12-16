@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""在 10.0.0.100:3306 修正 wh_platform 账号并执行建表"""
+"""在 <db-host>:3306 修正 wh_platform 账号并执行建表"""
 import re, pymysql
 
-HOST, PORT = "10.0.0.100", 3306
-ROOT_U, ROOT_P = "root", "QL@2025#biz_uat"
+HOST, PORT = "<db-host>", 3306
+ROOT_U, ROOT_P = "root", "<db-root-password>"
 DB = "jh-wh"
-APP_U, APP_P = "wh_platform", "Wh@2025#platform"
+APP_U, APP_P = "wh_platform", "<db-password>"
 
 root = pymysql.connect(host=HOST, port=PORT, user=ROOT_U, password=ROOT_P, connect_timeout=10, charset="utf8mb4")
 cur = root.cursor()
 # 注意：无 args 时 pymysql 不做 % 格式化，SQL 内 '%' 即字面值
 try:
-    cur.execute("CREATE USER IF NOT EXISTS 'wh_platform'@'%' IDENTIFIED BY 'Wh@2025#platform'")
+    cur.execute("CREATE USER IF NOT EXISTS 'wh_platform'@'%' IDENTIFIED BY '<db-password>'")
     print("[账号] wh_platform@'%' 就绪")
 except Exception as e:
     print("[账号] 失败:", str(e)[:150])

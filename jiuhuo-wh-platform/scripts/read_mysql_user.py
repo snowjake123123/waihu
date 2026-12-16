@@ -2,7 +2,7 @@
 """用 erp-test 读 mysql.user，确认 root 账号的 host 分布"""
 import pymysql
 
-conn = pymysql.connect(host="10.0.0.10", port=6033, user="erp-test", password="QLtest@2025",
+conn = pymysql.connect(host="<erp-db-host>", port=6033, user="erp-test", password="<erp-db-password>",
                        connect_timeout=10)
 cur = conn.cursor()
 try:

@@ -10,7 +10,7 @@ spring:
     active: ${WH_PROFILE:local}
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://10.0.0.100:3306/jh-wh?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&rewriteBatchedStatements=true
+    url: jdbc:mysql://${WH_DB_HOST:127.0.0.1}:${WH_DB_PORT:3306}/${WH_DB_NAME:jh-wh}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&rewriteBatchedStatements=true
     username: ${WH_DB_USER:wh_platform}
     password: ${WH_DB_PASSWORD:}
     hikari:
@@ -52,11 +52,30 @@ mybatis-plus:
 wh:
   auth:
     redis-key-prefix: "jh_erp:ten:access_user:"
-    # 免登录访问的路径
+    # 免登录访问的路径（与代码内置默认白名单合并，开放回调必须在这里）
     exclude-paths:
       - /actuator/**
       - /error
       - /wh/open/**
+      - /wh/call/cdr-callback
+  # 线路平台 CDR 开放回调
+  open:
+    callback:
+      # 回调签名密钥；也可在 wh_config 的全局行（tenant_id=0）配置 callback.sign.secret（优先级更高）
+      secret: ${WH_CALLBACK_SECRET:}
+      # true=未配置密钥时拒绝回调；默认开启，防止伪造回调入库/计费
+      required: ${WH_CALLBACK_SIGN_REQUIRED:true}
+      # 回调时间戳允许偏差（毫秒）
+      tolerance-ms: 300000
+      # 密钥/开关本地缓存秒数，DB 故障时回退环境变量
+      config-cache-seconds: 60
+      # nonce 重放去重窗口（分钟），Redis 不可用时降级为仅时间戳校验
+      nonce-cache-minutes: 5
+      nonce-key-prefix: "wh:cb:nonce:"
+  call:
+    # 僵尸通话收口任务间隔与首次延迟（毫秒）
+    stale-scan-interval-ms: 600000
+    stale-scan-initial-delay-ms: 60000
   # ERP 主数据接口地址；库完全独立后由它提供客户/供应商/物流/部门/员工数据
   # 留空则回退为本地库直查（仅本地联调使用）
   erp:
