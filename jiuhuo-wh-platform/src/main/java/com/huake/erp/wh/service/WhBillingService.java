@@ -277,7 +277,15 @@ public class WhBillingService {
         BigDecimal balance = nvl(account.getBalance());
         BigDecimal fromBalance = balance.min(amount);
         BigDecimal shortfall = amount.subtract(fromBalance);
-        whTenantAccountMapper.applySettlement(account.getId(), fromBalance, shortfall);
+        // 状态基于加锁读到的旧欠费计算，避免 MySQL 从左到右赋值导致额度提前触发
+        BigDecimal nextArrears = nvl(account.getArrearsAmount()).add(shortfall);
+        BigDecimal creditLimit = nvl(account.getCreditLimit());
+        int currentStatus = account.getStatus() == null ? 1 : account.getStatus();
+        boolean overLimit = shortfall.compareTo(BigDecimal.ZERO) > 0
+                && creditLimit.compareTo(BigDecimal.ZERO) > 0
+                && nextArrears.compareTo(creditLimit) > 0;
+        int nextStatus = overLimit ? 2 : currentStatus;
+        whTenantAccountMapper.applySettlement(account.getId(), fromBalance, shortfall, nextStatus);
 
         if (shortfall.compareTo(BigDecimal.ZERO) > 0) {
             WhArrears item = new WhArrears();

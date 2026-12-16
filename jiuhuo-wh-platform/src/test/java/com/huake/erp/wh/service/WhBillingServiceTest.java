@@ -106,7 +106,7 @@ class WhBillingServiceTest {
         when(whBillingUsageMapper.selectOne(any())).thenReturn(exist);
         when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
         when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("10.00")));
-        when(whTenantAccountMapper.applySettlement(any(), any(), any())).thenReturn(1);
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
 
         BigDecimal fee = whBillingService.settle(record(2002L, "NO_ANSWER"), "CONNECTED", 60, 88L, 0L);
 
@@ -116,9 +116,10 @@ class WhBillingServiceTest {
         assertEquals(new BigDecimal("0.15"), feeCaptor.getValue());
         verify(whBillingUsageMapper).update(any(), any());
         verify(whBillingUsageMapper, never()).insert(any(WhBillingUsage.class));
-        // 余额充足，不产生欠费
+        // 余额充足，不产生欠费，账户状态保持正常
         ArgumentCaptor<BigDecimal> arrearsCaptor = ArgumentCaptor.forClass(BigDecimal.class);
-        verify(whTenantAccountMapper).applySettlement(eq(900L), eq(new BigDecimal("0.15")), arrearsCaptor.capture());
+        verify(whTenantAccountMapper).applySettlement(eq(900L), eq(new BigDecimal("0.15")),
+                arrearsCaptor.capture(), eq(1));
         assertEquals(0, arrearsCaptor.getValue().compareTo(BigDecimal.ZERO));
     }
 
@@ -128,8 +129,7 @@ class WhBillingServiceTest {
         when(whBillingUsageMapper.selectOne(any())).thenReturn(usage(2003L, 0.15, 1, 60));
         when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
         when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("10.00")));
-        when(whTenantAccountMapper.applySettlement(any(), any(), any())).thenReturn(1);
-
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
         BigDecimal fee = whBillingService.settle(record(2003L, "CONNECTED"), "CONNECTED", 999999, 88L, 0L);
 
         // ceil(999999 / 60) = 16667 分钟 × 0.15
@@ -138,7 +138,8 @@ class WhBillingServiceTest {
         verify(whPhoneAuthMapper).addMonthUsage(eq(88L), eq(5L), feeCaptor.capture(), eq(0));
         assertEquals(new BigDecimal("2499.90"), feeCaptor.getValue());
         ArgumentCaptor<BigDecimal> arrearsCaptor = ArgumentCaptor.forClass(BigDecimal.class);
-        verify(whTenantAccountMapper).applySettlement(eq(900L), eq(new BigDecimal("10.00")), arrearsCaptor.capture());
+        verify(whTenantAccountMapper).applySettlement(eq(900L), eq(new BigDecimal("10.00")),
+                arrearsCaptor.capture(), eq(1));
         assertEquals(new BigDecimal("2489.90"), arrearsCaptor.getValue());
     }
 
@@ -155,6 +156,40 @@ class WhBillingServiceTest {
         verify(whBillingUsageMapper, never()).update(any(), any());
         verifyNoInteractions(whPhoneAuthMapper);
         verifyNoInteractions(whTenantAccountMapper);
+    }
+
+    @Test
+    @DisplayName("信用额度临界：欠费 4.80 + 本次 0.15 = 4.95，不应提前限制")
+    void creditLimitEdgeDoesNotTriggerEarly() {
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L))
+                .thenReturn(account(new BigDecimal("0.00"), new BigDecimal("5.00"), new BigDecimal("4.80")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
+
+        BigDecimal fee = whBillingService.settle(record(2005L, "CONNECTED"), "CONNECTED", 60, 88L, 0L);
+
+        assertEquals(new BigDecimal("0.15"), fee);
+        ArgumentCaptor<BigDecimal> arrearsCaptor = ArgumentCaptor.forClass(BigDecimal.class);
+        // 状态必须基于旧欠费 4.80 + 0.15 = 4.95 判断，保持 1（正常）
+        verify(whTenantAccountMapper).applySettlement(eq(900L), any(), arrearsCaptor.capture(), eq(1));
+        assertEquals(0, arrearsCaptor.getValue().compareTo(new BigDecimal("0.15")));
+    }
+
+    @Test
+    @DisplayName("信用额度超额：欠费 4.90 + 本次 0.15 = 5.05，状态置为限制")
+    void creditLimitExceededMarksLimited() {
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L))
+                .thenReturn(account(new BigDecimal("0.00"), new BigDecimal("5.00"), new BigDecimal("4.90")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
+
+        whBillingService.settle(record(2006L, "CONNECTED"), "CONNECTED", 60, 88L, 0L);
+
+        verify(whTenantAccountMapper).applySettlement(eq(900L), any(), any(), eq(2));
     }
 
     @Test
@@ -181,7 +216,7 @@ class WhBillingServiceTest {
             current.setArrearsAmount(arrears.get());
             return current;
         });
-        when(whTenantAccountMapper.applySettlement(any(), any(), any())).thenAnswer(invocation -> {
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenAnswer(invocation -> {
             BigDecimal paid = invocation.getArgument(1);
             BigDecimal arrearsDelta = invocation.getArgument(2);
             balance.updateAndGet(current -> current.subtract(paid).max(BigDecimal.ZERO));
@@ -251,12 +286,16 @@ class WhBillingServiceTest {
     }
 
     private WhTenantAccount account(BigDecimal balance) {
+        return account(balance, BigDecimal.ZERO, BigDecimal.ZERO);
+    }
+
+    private WhTenantAccount account(BigDecimal balance, BigDecimal creditLimit, BigDecimal arrears) {
         WhTenantAccount account = new WhTenantAccount();
         account.setId(900L);
         account.setTenantId(88L);
         account.setBalance(balance);
-        account.setCreditLimit(BigDecimal.ZERO);
-        account.setArrearsAmount(BigDecimal.ZERO);
+        account.setCreditLimit(creditLimit);
+        account.setArrearsAmount(arrears);
         account.setStatus(1);
         return account;
     }
