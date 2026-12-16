@@ -628,7 +628,7 @@ CREATE TABLE `wh_transcript` (
   `create_name` varchar(64) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_call` (`call_record_id`),
-  KEY `idx_wh_transcript_tenant_call` (`tenant_id`,`call_record_id`)
+  UNIQUE KEY `uk_wh_transcript_tenant_call` (`tenant_id`,`call_record_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=2121986148827475971 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='转写稿';
 
 SET FOREIGN_KEY_CHECKS = 1;

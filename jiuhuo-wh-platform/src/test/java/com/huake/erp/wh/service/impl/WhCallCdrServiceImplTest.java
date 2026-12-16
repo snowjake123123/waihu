@@ -1,10 +1,10 @@
 package com.huake.erp.wh.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
 import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
 import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
 import com.huake.erp.wh.entity.WhCallRecord;
-import com.huake.erp.wh.entity.WhTranscript;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
 import org.junit.jupiter.api.AfterEach;
@@ -38,7 +38,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * CDR 回调链路回归测试：幂等、录音空值保护、租户绑定
+ * CDR 回调链路回归测试：幂等、录音空值保护、租户绑定、并发条件更新
  *
  * @author mcf
  */
@@ -65,9 +65,9 @@ class WhCallCdrServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        // 保存期配置读取回落到默认值
         lenient().when(whPlatformResolver.config(anyString(), anyString()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
+        lenient().when(whCallRecordMapper.update(any(), any())).thenReturn(1);
     }
 
     @AfterEach
@@ -88,8 +88,8 @@ class WhCallCdrServiceImplTest {
 
         assertTrue((Boolean) result.get("duplicate"));
         verifyNoInteractions(whBillingService);
-        verify(whCallRecordMapper, never()).updateById(any(WhCallRecord.class));
-        verify(whTranscriptMapper, never()).insert(any(WhTranscript.class));
+        verify(whCallRecordMapper, never()).update(any(), any());
+        verify(whTranscriptMapper, never()).upsertPending(any(), any());
     }
 
     @Test
@@ -99,18 +99,17 @@ class WhCallCdrServiceImplTest {
         record.setDurationSec(0);
         record.setRecordingUrl("http://recording/exist.mp3");
         when(whCallRecordMapper.selectOne(any())).thenReturn(record);
-        when(whBillingService.charge(any(), anyInt(), any(), any())).thenReturn(new BigDecimal("0.45"));
-        when(whTranscriptMapper.selectOne(any())).thenReturn(new WhTranscript());
+        when(whBillingService.settle(any(), anyString(), anyInt(), any(), any()))
+                .thenReturn(new BigDecimal("0.45"));
 
         Map<String, Object> result = whCallCdrService.handleCallback(body("WH-BLANK", 30, "CONNECTED", ""));
 
-        ArgumentCaptor<WhCallRecord> captor = ArgumentCaptor.forClass(WhCallRecord.class);
-        verify(whCallRecordMapper).updateById(captor.capture());
-        WhCallRecord updated = captor.getValue();
-        assertEquals("http://recording/exist.mp3", updated.getRecordingUrl());
-        assertEquals("CONNECTED", updated.getStatus());
-        assertEquals(30, updated.getDurationSec());
-        assertNotNull(updated.getCallEndTime());
+        ArgumentCaptor<UpdateWrapper<WhCallRecord>> captor = ArgumentCaptor.forClass(UpdateWrapper.class);
+        verify(whCallRecordMapper).update(any(), captor.capture());
+        UpdateWrapper<WhCallRecord> wrapper = captor.getValue();
+        assertFalse(wrapper.getSqlSet().contains("recording_url"));
+        assertEquals("CONNECTED", result.get("status"));
+        assertEquals(30, result.get("durationSec"));
         assertFalse((Boolean) result.get("duplicate"));
     }
 
@@ -121,22 +120,22 @@ class WhCallCdrServiceImplTest {
         record.setCallerOrgId(9L);
         record.setDurationSec(0);
         when(whCallRecordMapper.selectOne(any())).thenReturn(record);
-        when(whBillingService.charge(any(), anyInt(), any(), any())).thenReturn(new BigDecimal("0.90"));
-        when(whTranscriptMapper.selectOne(any())).thenReturn(null);
+        when(whBillingService.settle(any(), anyString(), anyInt(), any(), any()))
+                .thenReturn(new BigDecimal("0.90"));
 
         Map<String, Object> result = whCallCdrService.handleCallback(
                 body("WH-NEW", 60, "ANSWERED", "http://recording/new.mp3"));
 
         assertEquals("CONNECTED", result.get("status"));
         assertEquals(true, result.get("recordingReceived"));
-        verify(whBillingService).charge(any(), eq(60), eq(88L), eq(9L));
+        verify(whBillingService).settle(any(), eq("CONNECTED"), eq(60), eq(88L), eq(9L));
 
-        ArgumentCaptor<WhTranscript> transcriptCaptor = ArgumentCaptor.forClass(WhTranscript.class);
-        verify(whTranscriptMapper).insert(transcriptCaptor.capture());
-        WhTranscript transcript = transcriptCaptor.getValue();
-        assertEquals(88L, transcript.getTenantId());
-        assertEquals(1003L, transcript.getCallRecordId());
-        assertEquals("PENDING", transcript.getStatus());
+        ArgumentCaptor<UpdateWrapper<WhCallRecord>> captor = ArgumentCaptor.forClass(UpdateWrapper.class);
+        verify(whCallRecordMapper).update(any(), captor.capture());
+        UpdateWrapper<WhCallRecord> wrapper = captor.getValue();
+        assertTrue(wrapper.getSqlSet().contains("recording_url"));
+        assertTrue(wrapper.getParamNameValuePairs().containsValue("http://recording/new.mp3"));
+        verify(whTranscriptMapper).upsertPending(88L, 1003L);
     }
 
     @Test
@@ -157,6 +156,48 @@ class WhCallCdrServiceImplTest {
 
         assertThrows(IllegalArgumentException.class,
                 () -> whCallCdrService.handleCallback(body("WH-UNKNOWN", 0, null, null)));
+    }
+
+    @Test
+    @DisplayName("条件更新冲突时抛错回滚，由线路侧重试")
+    void callbackFailsWhenConditionalUpdateMisses() {
+        WhCallRecord record = record(1005L, 88L, "DIALING");
+        when(whCallRecordMapper.selectOne(any())).thenReturn(record);
+        when(whBillingService.settle(any(), anyString(), anyInt(), any(), any()))
+                .thenReturn(new BigDecimal("0.15"));
+        when(whCallRecordMapper.update(any(), any())).thenReturn(0);
+
+        assertThrows(IllegalStateException.class,
+                () -> whCallCdrService.handleCallback(body("WH-RACE", 60, "CONNECTED", null)));
+    }
+
+    @Test
+    @DisplayName("NOT_CONNECTED 状态不触发计费")
+    void nonConnectedStatusIsNotBilled() {
+        WhCallRecord record = record(1006L, 88L, "DIALING");
+        when(whCallRecordMapper.selectOne(any())).thenReturn(record);
+
+        Map<String, Object> result = whCallCdrService.handleCallback(body("WH-NOANSWER", 10, "NO_ANSWER", null));
+
+        assertEquals("NO_ANSWER", result.get("status"));
+        verify(whBillingService).settle(any(), eq("NO_ANSWER"), eq(10), eq(88L), any());
+    }
+
+    @Test
+    @DisplayName("先 NO_ANSWER 后 CONNECTED：同长度也要升级状态并补计费")
+    void connectedCallbackUpgradesNoAnswerRecord() {
+        WhCallRecord record = record(1007L, 88L, "NO_ANSWER");
+        record.setDurationSec(60);
+        record.setCallEndTime(new Date());
+        when(whCallRecordMapper.selectOne(any())).thenReturn(record);
+        when(whBillingService.settle(any(), anyString(), anyInt(), any(), any()))
+                .thenReturn(new BigDecimal("0.15"));
+
+        Map<String, Object> result = whCallCdrService.handleCallback(body("WH-UPGRADE", 60, "CONNECTED", null));
+
+        assertEquals("CONNECTED", result.get("status"));
+        assertFalse((Boolean) result.get("duplicate"));
+        verify(whBillingService).settle(any(), eq("CONNECTED"), eq(60), eq(88L), any());
     }
 
     private WhCallRecord record(Long id, Long tenantId, String status) {

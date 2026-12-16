@@ -8,13 +8,12 @@ import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
 import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
 import com.huake.erp.wh.entity.WhCallRecord;
 import com.huake.erp.wh.entity.WhCallTaskCustomer;
-import com.huake.erp.wh.entity.WhTranscript;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
 import com.huake.erp.wh.service.WhCallCdrService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
@@ -72,25 +71,40 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
     private WhPlatformResolver whPlatformResolver;
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> handleCallback(Map<String, Object> body) {
         if (body == null || body.isEmpty()) {
             throw new IllegalArgumentException("回调报文不能为空");
         }
-        WhCallRecord record = locateRecord(body);
-        if (record == null) {
+        WhCallRecord located = locateRecord(body);
+        if (located == null) {
             throw new IllegalArgumentException("无法匹配通话记录");
         }
-        Long tenantId = record.getTenantId();
+        Long tenantId = located.getTenantId();
         if (tenantId == null) {
             throw new IllegalStateException("通话记录缺少租户信息，已拒绝本次回调");
         }
         // 回调无登录态：显式绑定记录所属租户/组织，后续读写都限定在该租户内
-        WhPlatformResolver.bind(tenantId, record.getCallerOrgId());
+        WhPlatformResolver.bind(tenantId, located.getCallerOrgId());
         try {
-            return apply(record, body, tenantId);
+            // 事务内加行锁重读，串行化同一通话的并发回调，避免先查后写导致状态/时长/金额互相覆盖
+            WhCallRecord locked = lockRecord(located.getId());
+            if (locked == null) {
+                throw new IllegalStateException("通话记录不存在或已删除");
+            }
+            return apply(locked, body, tenantId);
         } finally {
             WhPlatformResolver.clear();
         }
+    }
+
+    /**
+     * 事务内锁定通话记录；后续状态、时长、金额都以锁内读到的值为基线
+     */
+    private WhCallRecord lockRecord(Long callId) {
+        LambdaQueryWrapper<WhCallRecord> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(WhCallRecord::getId, callId).last("FOR UPDATE");
+        return whCallRecordMapper.selectOne(wrapper);
     }
 
     /**
@@ -143,73 +157,85 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         String currentStatus = record.getStatus();
         boolean finished = isFinal(currentStatus) && record.getCallEndTime() != null;
         boolean recordingCovered = recordingUrl == null || hasText(record.getRecordingUrl());
-        // 幂等：已结束且本次没有新时长、没有新录音，视为平台重复投递，直接返回
-        if (finished && incomingDuration <= currentDuration && recordingCovered) {
+        boolean statusCovered = statusRank(incomingStatus) <= statusRank(currentStatus);
+        // 幂等：已结束且状态、时长、录音都没有带来新信息，才视为重复投递
+        if (finished && incomingDuration <= currentDuration && recordingCovered && statusCovered) {
             log.info("CDR 重复回调已忽略：callNo={}, callId={}", record.getCallNo(), record.getId());
             return result(record, true, "重复回调，已忽略");
         }
 
-        record.setDurationSec(Math.max(currentDuration, incomingDuration));
-        record.setStatus(mergeStatus(currentStatus, incomingStatus));
-        if (record.getCallEndTime() == null) {
-            record.setCallEndTime(new Date());
+        String targetStatus = mergeStatus(currentStatus, incomingStatus);
+        int targetDuration = Math.max(currentDuration, incomingDuration);
+        boolean finalStatus = isFinal(targetStatus);
+        Date now = new Date();
+        boolean hasRecording = recordingUrl != null || hasText(record.getRecordingUrl());
+        Date endTime = record.getCallEndTime() == null && finalStatus ? now : record.getCallEndTime();
+        Date recordingExpire = record.getRecordingExpire();
+        if (recordingUrl != null || (hasRecording && recordingExpire == null)) {
+            recordingExpire = plusMonths(now, retentionMonths(record));
         }
-        // 空值保护：只有平台明确回传了非空录音地址才覆盖，避免把已有录音清空
+
+        // 只有接通才计费；金额按最终时长重算，同一条用量按差额补记，保证状态/时长/金额一致
+        BigDecimal fee = record.getFee() == null ? BigDecimal.ZERO : record.getFee();
+        if (finalStatus) {
+            fee = whBillingService.settle(record, targetStatus, targetDuration, tenantId, record.getCallerOrgId());
+            if (fee == null) {
+                fee = record.getFee() == null ? BigDecimal.ZERO : record.getFee();
+            }
+        }
+
+        // 条件更新：以锁内读到的状态/时长为条件，避免并发回调互相覆盖已落库的结果
+        UpdateWrapper<WhCallRecord> update = new UpdateWrapper<>();
+        update.eq("id", record.getId());
+        if (currentStatus == null) {
+            update.isNull("status");
+        } else {
+            update.eq("status", currentStatus);
+        }
+        update.eq("duration_sec", currentDuration)
+                .set("status", targetStatus)
+                .set("duration_sec", targetDuration)
+                .set("fee", fee)
+                .set("update_time", now);
+        if (endTime != null) {
+            update.set("call_end_time", endTime);
+        }
+        if (recordingUrl != null) {
+            update.set("recording_url", recordingUrl);
+        }
+        if (recordingExpire != null) {
+            update.set("recording_expire", recordingExpire);
+        }
+        int updated = whCallRecordMapper.update(null, update);
+        if (updated == 0) {
+            throw new IllegalStateException("通话记录已被其它回调更新，请重试");
+        }
+        record.setStatus(targetStatus);
+        record.setDurationSec(targetDuration);
+        record.setFee(fee);
+        record.setCallEndTime(endTime);
         if (recordingUrl != null) {
             record.setRecordingUrl(recordingUrl);
         }
-        if (hasText(record.getRecordingUrl())) {
-            record.setRecordingExpire(plusMonths(new Date(), retentionMonths(record)));
+        if (recordingExpire != null) {
+            record.setRecordingExpire(recordingExpire);
         }
 
-        boolean finalStatus = isFinal(record.getStatus());
-        if (finalStatus || incomingDuration > 0) {
-            try {
-                BigDecimal fee = whBillingService.charge(record, record.getDurationSec(), tenantId, record.getCallerOrgId());
-                if (fee != null) {
-                    record.setFee(fee);
-                }
-            } catch (DuplicateKeyException e) {
-                // 并发回调时用量唯一键冲突，说明已由另一条回调完成计费，不重复计费
-                log.warn("CDR 并发回调计费冲突，按已计费处理：callId={}", record.getId());
-            }
-        }
-        whCallRecordMapper.updateById(record);
-
-        if (finalStatus || hasText(record.getRecordingUrl())) {
+        if (finalStatus || hasRecording) {
             ensureTranscript(record, tenantId);
         }
-        syncTaskCustomer(record);
+        if (finalStatus) {
+            syncTaskCustomer(record);
+        }
         return result(record, false, "接收成功");
     }
 
     /**
-     * 生成/保留转写占位记录，显式带租户 id（回调无登录态，自动填充拿不到租户）
+     * 生成/保留转写占位记录：依赖 (tenant_id, call_record_id) 唯一键做 upsert，
+     * 并发回调不会重复插入 PENDING 记录。
      */
     private void ensureTranscript(WhCallRecord record, Long tenantId) {
-        LambdaQueryWrapper<WhTranscript> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(WhTranscript::getCallRecordId, record.getId())
-                .eq(WhTranscript::getDeleteFlag, 0)
-                .last("limit 1");
-        WhTranscript transcript = whTranscriptMapper.selectOne(wrapper);
-        if (transcript != null) {
-            return;
-        }
-        transcript = new WhTranscript();
-        transcript.setCallRecordId(record.getId());
-        transcript.setTenantId(tenantId);
-        transcript.setStatus("PENDING");
-        transcript.setRetryCount(0);
-        transcript.setLastError("");
-        transcript.setDeleteFlag(0);
-        transcript.setCreateTime(new Date());
-        transcript.setUpdateTime(new Date());
-        try {
-            whTranscriptMapper.insert(transcript);
-        } catch (DuplicateKeyException e) {
-            // 并发回调下另一条已插入占位记录，忽略即可
-            log.info("CDR 并发回调转写占位已存在：callId={}", record.getId());
-        }
+        whTranscriptMapper.upsertPending(tenantId, record.getId());
     }
 
     /**
