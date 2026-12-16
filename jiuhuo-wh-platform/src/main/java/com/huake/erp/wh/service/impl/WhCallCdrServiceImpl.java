@@ -5,8 +5,10 @@ import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.huake.erp.common.context.TenantIgnoreContext;
 import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
 import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
+import com.huake.erp.wh.dao.mapper.WhCallTaskMapper;
 import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
 import com.huake.erp.wh.entity.WhCallRecord;
+import com.huake.erp.wh.entity.WhCallTask;
 import com.huake.erp.wh.entity.WhCallTaskCustomer;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
@@ -20,6 +22,7 @@ import java.math.BigDecimal;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -63,6 +66,9 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
 
     @Resource
     private WhCallTaskCustomerMapper whCallTaskCustomerMapper;
+
+    @Resource
+    private WhCallTaskMapper whCallTaskMapper;
 
     @Resource
     private WhBillingService whBillingService;
@@ -245,13 +251,35 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
      * 用列名构造 UpdateWrapper，不做实体元数据解析，纯单元测试环境也能直接跑通。
      */
     private void syncTaskCustomer(WhCallRecord record) {
-        String dialStatus = "CONNECTED".equals(record.getStatus()) ? "CONNECTED" : "UNREACHED";
-        UpdateWrapper<WhCallTaskCustomer> wrapper = new UpdateWrapper<>();
-        wrapper.eq("call_record_id", record.getId())
-                .eq("delete_flag", 0)
-                .set("dial_status", dialStatus)
-                .set("update_time", new Date());
-        whCallTaskCustomerMapper.update(null, wrapper);
+        boolean connected = "CONNECTED".equals(record.getStatus());
+        String dialStatus = connected ? "CONNECTED" : "UNREACHED";
+        LambdaQueryWrapper<WhCallTaskCustomer> query = new LambdaQueryWrapper<>();
+        query.eq(WhCallTaskCustomer::getCallRecordId, record.getId())
+                .eq(WhCallTaskCustomer::getDeleteFlag, 0);
+        List<WhCallTaskCustomer> customers = whCallTaskCustomerMapper.selectList(query);
+        if (customers == null || customers.isEmpty()) {
+            return;
+        }
+        // 未接通时按任务重试策略写入下次可重试时间，扫描任务到点后自动回到待拨
+        WhCallTask task = null;
+        if (record.getTaskId() != null) {
+            try {
+                task = whCallTaskMapper.selectById(record.getTaskId());
+            } catch (Exception e) {
+                log.warn("回写任务重试时间失败，taskId={}：{}", record.getTaskId(), e.getMessage());
+            }
+        }
+        int retryMax = task == null || task.getRetryMax() == null ? 0 : task.getRetryMax();
+        int interval = task == null || task.getRetryIntervalSec() == null ? 1800 : task.getRetryIntervalSec();
+        Date nextRetry = connected || retryMax <= 0 ? null : new Date(System.currentTimeMillis() + interval * 1000L);
+        String failCode = connected ? null : ("BUSY".equals(record.getStatus()) ? "BUSY"
+                : "INVALID".equals(record.getStatus()) ? "INVALID" : "NO_ANSWER");
+        for (WhCallTaskCustomer customer : customers) {
+            customer.setDialStatus(dialStatus);
+            customer.setFailCode(failCode);
+            customer.setNextRetryTime(nextRetry);
+            whCallTaskCustomerMapper.updateById(customer);
+        }
     }
 
     private Map<String, Object> result(WhCallRecord record, boolean duplicate, String message) {

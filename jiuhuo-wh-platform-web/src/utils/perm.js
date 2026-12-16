@@ -64,6 +64,12 @@ export const PERM_TREE = {
     },
     {
       group: '平台运营',
+      key: 'menu.platform.seat',
+      title: '坐席总览',
+      buttons: []
+    },
+    {
+      group: '平台运营',
       key: 'menu.platform.auth',
       title: '跨租户授权',
       buttons: [
@@ -142,6 +148,18 @@ export const PERM_TREE = {
         { key: 'btn.tenant.auth.create', title: '新增授权' },
         { key: 'btn.tenant.auth.edit', title: '编辑' },
         { key: 'btn.tenant.auth.delete', title: '删除' }
+      ]
+    },
+    {
+      group: '企业运营',
+      key: 'menu.tenant.seat',
+      title: '坐席管理',
+      buttons: [
+        { key: 'btn.tenant.seat.add', title: '新增坐席' },
+        { key: 'btn.tenant.seat.edit', title: '编辑/启停/改号' },
+        { key: 'btn.tenant.seat.del', title: '删除坐席' },
+        { key: 'btn.tenant.seat.skill', title: '技能组管理' },
+        { key: 'btn.tenant.seat.force', title: '强制下线/小休' }
       ]
     },
     {

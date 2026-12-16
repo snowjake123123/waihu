@@ -97,6 +97,14 @@ public class WhCallRecord extends BaseModel {
     @TableField(value = "target_id")
     private Long targetId;
 
+    @ApiModelProperty(value = "来源外呼任务id")
+    @TableField(value = "task_id")
+    private Long taskId;
+
+    @ApiModelProperty(value = "任务名称快照")
+    @TableField(value = "task_name")
+    private String taskName;
+
     @ApiModelProperty(value = "通话时长（秒）")
     @TableField(value = "duration_sec")
     private Integer durationSec;

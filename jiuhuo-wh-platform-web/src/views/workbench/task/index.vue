@@ -8,7 +8,8 @@
     <div class="search-bar">
       <el-input v-model="queryParams.taskName" placeholder="任务名称" clearable style="width: 200px" @keyup.enter="handleSearch" />
       <el-select v-model="queryParams.status" placeholder="状态" clearable style="width: 120px">
-        <el-option label="待拨" value="PENDING" /><el-option label="已拨" value="DIALING" />
+        <el-option label="待拨" value="PENDING" /><el-option label="拨打中" value="DIALING" />
+        <el-option label="已暂停" value="PAUSED" />
         <el-option label="已完成" value="DONE" /><el-option label="已关闭" value="CLOSED" />
       </el-select>
       <el-date-picker
@@ -31,9 +32,10 @@
         :data="tableData"
         border
         stripe
-        style="width: 100%; min-width: 1240px"
+        style="width: 100%; min-width: 1400px"
         @filter-change="handleFilterChange"
         @sort-change="handleSortChange"
+        :row-class-name="rowClass"
       >
         <el-table-column prop="taskNo" label="任务编号" width="126" />
         <el-table-column prop="taskName" label="任务名称" min-width="190" show-overflow-tooltip />
@@ -64,6 +66,19 @@
         <el-table-column prop="totalCount" label="名单数" width="72" align="center" sortable="custom" />
         <el-table-column prop="calledCount" label="已拨" width="64" align="center" sortable="custom" />
         <el-table-column prop="connectedCount" label="接通" width="64" align="center" sortable="custom" />
+        <el-table-column label="进度" width="132">
+          <template #default="s">
+            <div class="task-progress-cell" :title="progressTitle(s.row)">
+              <el-progress :percentage="progressOf(s.row).callRate" :stroke-width="6" :show-text="false" />
+              <span class="task-progress-text">{{ progressOf(s.row).called }}/{{ progressOf(s.row).total }} · {{ progressOf(s.row).connectRate }}%</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="待重试" width="72" align="center">
+          <template #default="s">
+            <span :class="{ 'retry-count': progressOf(s.row).retryPending > 0 }">{{ progressOf(s.row).retryPending }}</span>
+          </template>
+        </el-table-column>
         <el-table-column
           prop="status"
           label="状态"
@@ -74,17 +89,29 @@
           :filter-multiple="false"
           :filter-method="keepRow"
         >
-          <template #default="s"><el-tag :type="statusTag(s.row.status)" size="small">{{ statusText(s.row.status) }}</el-tag></template>
+          <template #default="s"><el-tag :type="statusTag(s.row.status)" size="small" :title="s.row.pauseReason || ''">{{ statusText(s.row.status) }}</el-tag></template>
         </el-table-column>
         <el-table-column prop="createTime" label="创建时间" width="148" show-overflow-tooltip sortable="custom">
           <template #default="s">{{ formatDate(s.row.createTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="192" fixed="right" align="center">
+        <el-table-column label="操作" width="248" fixed="right" align="center">
           <template #default="s">
             <el-button type="text" size="small" @click="handleView(s.row)">查看名单</el-button>
             <el-button type="text" size="small" @click="handleEdit(s.row)">编辑</el-button>
-            <el-button type="text" size="small" v-if="s.row.status !== 'CLOSED'" @click="handleClose(s.row)">关闭</el-button>
-            <el-button type="text" size="small" v-else @click="handleReopen(s.row)">重开</el-button>
+            <el-button type="text" size="small" @click="openProgress(s.row)">进度</el-button>
+            <el-dropdown trigger="click" @command="cmd => handleCommand(cmd, s.row)">
+              <el-button type="text" size="small">更多<el-icon><ArrowDown /></el-icon></el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="s.row.status === 'PAUSED'" command="resume">继续任务</el-dropdown-item>
+                  <el-dropdown-item v-else-if="s.row.status !== 'CLOSED' && s.row.status !== 'DONE'" command="pause">暂停任务</el-dropdown-item>
+                  <el-dropdown-item command="assign">分配名单</el-dropdown-item>
+                  <el-dropdown-item command="retry">重试设置</el-dropdown-item>
+                  <el-dropdown-item v-if="s.row.status !== 'CLOSED'" command="close" divided>关闭任务</el-dropdown-item>
+                  <el-dropdown-item v-else command="reopen">重开任务</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
@@ -276,6 +303,11 @@
         </div>
       </template>
     </el-dialog>
+
+    <!-- 任务执行闭环：进度 / 分配 / 重试 -->
+    <TaskProgressDrawer v-model="progressVisible" :task="activeTask" />
+    <TaskAssignDrawer v-model="assignVisible" :task="activeTask" @success="handleLoopChanged" />
+    <TaskRetryDrawer v-model="retryVisible" :task="activeTask" @success="handleLoopChanged" />
   </div>
 </template>
 <script>
@@ -284,16 +316,25 @@ import {
   closeWhTaskAPI, reopenWhTaskAPI, getWhSelectorSeatsAPI,
   previewWhTaskImportAPI, downloadWhTaskTemplateAPI
 } from '@/api/wh'
+import { getWhTaskProgressBatchAPI, pauseWhTaskAPI, resumeWhTaskAPI } from '@/api/wh/task'
 import ContactPicker from '../home/components/ContactPicker.vue'
+import TaskProgressDrawer from './components/TaskProgressDrawer.vue'
+import TaskAssignDrawer from './components/TaskAssignDrawer.vue'
+import TaskRetryDrawer from './components/TaskRetryDrawer.vue'
 
 export default {
-  components: { ContactPicker },
+  components: { ContactPicker, TaskProgressDrawer, TaskAssignDrawer, TaskRetryDrawer },
   data() {
     return {
       loading: false,
       submitLoading: false,
       tableData: [],
       total: 0,
+      progressMap: {},
+      progressVisible: false,
+      assignVisible: false,
+      retryVisible: false,
+      activeTask: null,
       queryParams: {
         taskName: '', status: '', taskDate: '', sortField: '', sortOrder: '',
         pageNum: 1, pageSize: 10
@@ -313,7 +354,8 @@ export default {
       ],
       statusFilters: [
         { text: '待拨', value: 'PENDING' },
-        { text: '已拨', value: 'DIALING' },
+        { text: '拨打中', value: 'DIALING' },
+        { text: '已暂停', value: 'PAUSED' },
         { text: '已完成', value: 'DONE' },
         { text: '已关闭', value: 'CLOSED' }
       ],
@@ -393,9 +435,18 @@ export default {
     },
     formatDay(t) { return this.dateInput(t) || '-' },
     sourceTypeText(t) { return {CUSTOMER:'客户',SUPPLIER:'供货商',CARRIER:'承运商',DEALINGS:'服务商',LOGISTICS:'承运商',OTHER:'单位同事',CLUE:'营销线索',MANUAL:'手工名单'}[t]||t },
-    statusText(s) { return {PENDING:'待拨',DIALING:'已拨',DONE:'已完成',CLOSED:'已关闭'}[s]||s },
-    statusTag(s) { return {PENDING:'info',DIALING:'warning',DONE:'success',CLOSED:'danger'}[s]||'' },
+    statusText(s) { return {PENDING:'待拨',DIALING:'拨打中',PAUSED:'已暂停',DONE:'已完成',CLOSED:'已关闭'}[s]||s },
+    statusTag(s) { return {PENDING:'info',DIALING:'warning',PAUSED:'warning',DONE:'success',CLOSED:'danger'}[s]||'' },
     dialStatusText(s) { return {PENDING:'待拨',DIALING:'回拨中',CONNECTED:'接通',UNREACHED:'未接通'}[s]||s },
+    rowClass({ row }) { return row.status === 'PAUSED' ? 'paused-row' : '' },
+    emptyProgress() { return { total: 0, called: 0, pending: 0, retryPending: 0, connectRate: 0, callRate: 0 } },
+    progressOf(row) {
+      return this.progressMap[String(row.id)] || this.emptyProgress()
+    },
+    progressTitle(row) {
+      const p = this.progressOf(row)
+      return `总 ${p.total} · 待拨 ${p.pending} · 待重试 ${p.retryPending} · 拨打中 ${p.dialing || 0} · 接通 ${p.connected || 0} · 未接 ${p.unreached || 0}`
+    },
     async getList() {
       this.loading = true
       try {
@@ -403,10 +454,74 @@ export default {
         if (r.code === 200) {
           this.tableData = r.data.records || []
           this.total = Number(r.data.total) || 0
+          this.loadProgress()
         }
       } finally {
         this.loading = false
       }
+    },
+    async loadProgress() {
+      const ids = this.tableData.map(r => r.id).filter(Boolean)
+      if (!ids.length) { this.progressMap = {}; return }
+      try {
+        const r = await getWhTaskProgressBatchAPI(ids)
+        if (r.code === 200) {
+          const map = {}
+          Object.keys(r.data || {}).forEach(key => {
+            const p = r.data[key] || {}
+            const total = Number(p.total) || 0
+            const called = Math.max(total - Number(p.pending || 0) - Number(p.retryPending || 0), 0)
+            map[key] = {
+              ...p,
+              called,
+              callRate: total ? Math.min(Math.round(called * 1000 / total) / 10, 100) : 0,
+              connectRate: Number(p.connectRate) || 0
+            }
+          })
+          this.progressMap = map
+        }
+      } catch (e) {
+        // 进度是辅助信息，失败时保持列表可用
+      }
+    },
+    openProgress(row) { this.activeTask = row; this.progressVisible = true },
+    openAssign(row) { this.activeTask = row; this.assignVisible = true },
+    openRetry(row) { this.activeTask = row; this.retryVisible = true },
+    handleLoopChanged() {
+      this.getList()
+    },
+    handleCommand(cmd, row) {
+      if (cmd === 'pause') this.handlePause(row)
+      else if (cmd === 'resume') this.handleResume(row)
+      else if (cmd === 'assign') this.openAssign(row)
+      else if (cmd === 'retry') this.openRetry(row)
+      else if (cmd === 'close') this.handleClose(row)
+      else if (cmd === 'reopen') this.handleReopen(row)
+    },
+    handlePause(row) {
+      this.$prompt(`暂停任务「${row.taskName}」后停止派单，已领取的名单不受影响`, '暂停任务', {
+        inputPlaceholder: '暂停原因（选填）',
+        confirmButtonText: '暂停',
+        cancelButtonText: '取消'
+      }).then(({ value }) => pauseWhTaskAPI(row.id, { reason: value || '' }))
+        .then(r => {
+          if (r && r.code === 200) {
+            this.$message.success('任务已暂停')
+            this.getList()
+          }
+        })
+        .catch(() => {})
+    },
+    handleResume(row) {
+      this.$confirm('恢复后将立即允许坐席领取名单，确认继续？', '继续任务', { type: 'warning' })
+        .then(() => resumeWhTaskAPI(row.id))
+        .then(r => {
+          if (r && r.code === 200) {
+            this.$message.success('任务已恢复')
+            this.getList()
+          }
+        })
+        .catch(() => {})
     },
     handleSearch() { this.queryParams.pageNum = 1; this.getList() },
     handleReset() {
@@ -750,6 +865,10 @@ export default {
   .preview-contact, .preview-company { color: var(--wh-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 .table-footer { display: flex; justify-content: flex-end; padding-top: 12px; }
+.task-progress-cell { display: flex; flex-direction: column; gap: 2px; }
+.task-progress-text { color: #667085; font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.retry-count { color: #b54708; font-weight: 600; font-variant-numeric: tabular-nums; }
+:deep(.paused-row) { background: #fbfaf6; }
 @media (max-width: 768px) {
   .search-spacer { display: none; }
   .page-action { margin-left: 0 !important; }

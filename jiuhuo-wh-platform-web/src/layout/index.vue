@@ -109,6 +109,7 @@ const TENANT_MENUS = [
     items: [
       { path: '/tenant/overview', title: '企业概览', icon: PieChart, permKey: 'menu.tenant.overview' },
       { path: '/tenant/auth', title: '坐席与授权', icon: Iphone, permKey: 'menu.tenant.auth' },
+      { path: '/tenant/seat', title: '坐席管理', icon: Headset, permKey: 'menu.tenant.seat' },
       { path: '/tenant/app', title: '我的应用', icon: Grid, permKey: 'menu.tenant.app' },
       { path: '/tenant/access', title: '访问设置', icon: Lock, permKey: 'menu.tenant.access' },
       { path: '/tenant/restricted', title: '受限电话', icon: CircleClose }

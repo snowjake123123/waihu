@@ -35,4 +35,43 @@ public interface WhCallRecordMapper extends BaseMapper<WhCallRecord> {
             + "GROUP BY line_id"
             + "</script>")
     List<Map<String, Object>> statByLine(@Param("lineIds") List<Long> lineIds, @Param("start") Date start);
+
+    /**
+     * 单任务当日通话统计：调用量、接通量、平均通话时长（仅接通话单）。
+     */
+    @Select("SELECT COUNT(*) AS todayCalled, "
+            + "SUM(CASE WHEN status IN ('CONNECTED','COMPLETED') THEN 1 ELSE 0 END) AS todayConnected, "
+            + "AVG(CASE WHEN status IN ('CONNECTED','COMPLETED') THEN duration_sec ELSE NULL END) AS avgDurationSec "
+            + "FROM wh_call_record WHERE task_id = #{taskId} AND delete_flag = 0 AND call_time >= #{start}")
+    Map<String, Object> statTaskToday(@Param("taskId") Long taskId, @Param("start") Date start);
+
+    /**
+     * 任务在指定时间之后的呼叫量，用于估算完成时间。
+     */
+    @Select("SELECT COUNT(*) FROM wh_call_record WHERE task_id = #{taskId} AND delete_flag = 0 "
+            + "AND call_time >= #{start}")
+    int countTaskCallsSince(@Param("taskId") Long taskId, @Param("start") Date start);
+
+    /**
+     * 全租户当日通话统计：调用量、接通量、平均通话时长（坐席实时汇总用）。
+     */
+    @Select("SELECT COUNT(*) AS calls, "
+            + "SUM(CASE WHEN status IN ('CONNECTED','COMPLETED') THEN 1 ELSE 0 END) AS connected, "
+            + "AVG(CASE WHEN status IN ('CONNECTED','COMPLETED') THEN duration_sec ELSE NULL END) AS avgDurationSec "
+            + "FROM wh_call_record WHERE delete_flag = 0 AND call_time >= #{start}")
+    Map<String, Object> statToday(@Param("start") Date start);
+
+    /**
+     * 按主叫员工聚合当日通话/接通/时长/话费（坐席列表用）。
+     */
+    @Select("<script>"
+            + "SELECT caller_user_id AS userId, COUNT(*) AS calls, "
+            + "SUM(CASE WHEN status IN ('CONNECTED','COMPLETED') THEN 1 ELSE 0 END) AS connected, "
+            + "SUM(CASE WHEN status IN ('CONNECTED','COMPLETED') THEN duration_sec ELSE 0 END) AS talkSec, "
+            + "SUM(fee) AS fee "
+            + "FROM wh_call_record WHERE delete_flag = 0 AND call_time &gt;= #{start} AND caller_user_id IN "
+            + "<foreach collection='userIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
+            + "GROUP BY caller_user_id"
+            + "</script>")
+    List<Map<String, Object>> statByCallerUsers(@Param("userIds") List<Long> userIds, @Param("start") Date start);
 }

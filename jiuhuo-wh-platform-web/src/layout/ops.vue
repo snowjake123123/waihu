@@ -88,6 +88,7 @@ const OPS_MENUS = [
       { path: '/platform/account', title: '云账号与线路', icon: Cloudy, permKey: 'menu.platform.account' },
       { path: '/platform/line', title: '线路管理', icon: Connection, permKey: 'menu.platform.line' },
       { path: '/platform/app', title: '应用与坐席分配', icon: Grid, permKey: 'menu.platform.app' },
+      { path: '/platform/seat', title: '坐席总览', icon: UserFilled, permKey: 'menu.platform.seat' },
       { path: '/platform/auth', title: '跨租户授权', icon: Iphone, permKey: 'menu.platform.auth' }
     ]
   },
