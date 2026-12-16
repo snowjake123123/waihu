@@ -10,6 +10,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.time.Duration;
 
@@ -19,9 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -53,16 +56,20 @@ class WhAuthSessionServiceTest {
     }
 
     @Test
-    @DisplayName("入口 code 一次性：第一次换回令牌，第二次为空")
+    @DisplayName("入口 code 一次性：第一次换回令牌，第二次为空（Lua 原子消费）")
     void entryCodeIsSingleUse() {
-        when(valueOperations.getAndDelete(anyString())).thenReturn("erp-token", (String) null);
+        when(stringRedisTemplate.execute(any(DefaultRedisScript.class), anyList()))
+                .thenReturn("erp-token", (String) null);
 
         String code = whAuthSessionService.createEntryCode("erp-token");
         assertTrue(code.matches("^[A-Za-z0-9_-]{32,64}$"));
         assertNotEquals("erp-token", code);
+        // 保留 TTL：写入 code 时必须带过期时间
+        verify(valueOperations).set(eq("wh:auth:entry-code:" + code), eq("erp-token"), any(Duration.class));
 
         assertEquals("erp-token", whAuthSessionService.consumeEntryCode(code));
         assertNull(whAuthSessionService.consumeEntryCode(code), "重复使用必须失败");
+        verify(stringRedisTemplate, times(2)).execute(any(DefaultRedisScript.class), anyList());
     }
 
     @Test
@@ -89,7 +96,8 @@ class WhAuthSessionServiceTest {
     @Test
     @DisplayName("Redis 故障时按未登录处理，不把异常抛给拦截器")
     void redisFailureDegradesToUnauthenticated() {
-        when(valueOperations.getAndDelete(anyString())).thenThrow(new RuntimeException("redis down"));
+        when(stringRedisTemplate.execute(any(DefaultRedisScript.class), anyList()))
+                .thenThrow(new RuntimeException("redis down"));
         assertNull(whAuthSessionService.consumeEntryCode("a".repeat(43)));
 
         when(valueOperations.get(anyString())).thenThrow(new RuntimeException("redis down"));
