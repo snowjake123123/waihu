@@ -112,4 +112,16 @@ X-Wh-Nonce     = 随机串，用于 Redis 5 分钟重放去重
 
 ## 接口前缀
 
-统一 `/api`，与 ERP 保持一致；令牌放在 `Authorization: Bearer {token}`。
+统一 `/api`，与 ERP 保持一致。
+
+## 鉴权与跨域
+
+- 浏览器侧不再持有 ERP 令牌：ERP 入口带一次性 `code`（`POST /wh/auth/entry-code` 签发），
+  前端调 `/wh/auth/exchange` 换发 HttpOnly 会话 Cookie `WH_SESSION`，令牌只存在 Redis
+  （`wh:auth:session:*`，TTL 见 `wh.auth.session-ttl-seconds`）。一次性 code 用 Lua 原子
+  「GET+DEL」消费，兼容 Redis 6.2 以下的 `GETDEL` 缺失。
+- 兼容期允许旧入口 `?token=` 当次换发会话（`wh.auth.legacy-token-entry`，ERP 切换完成后置 `false`）。
+- 跨域默认关闭（同源部署，nginx 反代 `/api`）。需要跨域时显式配置 `wh.cors.allowed-origins`
+  （逗号分隔完整来源），本地联调示例见 `application-local.yml.example`；不再使用任意来源 + credentials 的组合。
+- 权限 fail-close：前端未配置/未加载/未授予权限一律拒绝。**F2 现状**：账号没有绑定任何角色时，
+  工作台回落到内置默认菜单（兼容升级后的存量坐席），此行为刻意保留，后续收紧需先补默认角色数据。
