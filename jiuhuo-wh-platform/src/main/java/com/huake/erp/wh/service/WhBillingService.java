@@ -150,8 +150,10 @@ public class WhBillingService {
         String billingMode = rule == null ? MODE_MINUTE : modalOrDefault(rule.getBillingMode());
         boolean connected = isConnected(finalStatus, safeDuration);
         int globalStep = whLineSettings == null ? 6 : whLineSettings.billingStep();
-        if (globalStep <= 0 || globalStep >= 60) {
-            // 线路一期固定 6 秒切片；即使配置残留 60，也不允许回退到分钟粒度
+        if (globalStep == 60) {
+            log.warn("线路计费按配置 line.billing.step=60 回退到旧口径：不足一分钟按一分钟（仅影响新话单）");
+        } else if (globalStep != 6) {
+            log.warn("线路计费步长 {} 非法，已纠正为 6 秒", globalStep);
             globalStep = 6;
         }
 
@@ -159,28 +161,45 @@ public class WhBillingService {
         int billableSlices = 0;
         int billableMinutes = 0;
         BigDecimal amount = BigDecimal.ZERO;
-        if (connected) {
-            int sliceStep = rule == null || rule.getBillStepSec() == null || rule.getBillStepSec() <= 0
-                    ? globalStep : rule.getBillStepSec();
-            if (sliceStep <= 0 || sliceStep >= 60) {
-                sliceStep = globalStep;
+        // 0 秒接通不计费：没有有效通话时长就不产生切片，也不触发最低计费
+        if (connected && safeDuration > 0) {
+            if (globalStep == 60) {
+                billableMinutes = (safeDuration + 59) / 60;
+                billableSec = billableMinutes * 60;
+                billableSlices = (billableSec + 5) / 6;
+                amount = new BigDecimal(billableMinutes).multiply(unitPrice);
+            } else {
+                int sliceStep = rule == null || rule.getBillStepSec() == null || rule.getBillStepSec() <= 0
+                        ? globalStep : rule.getBillStepSec();
+                if (sliceStep != 6) {
+                    log.warn("计费规则步长 {} 不可用，已回显生效值 {} 秒（仅支持 6 秒切片，60 秒需走 line.billing.step）",
+                            sliceStep, globalStep);
+                    sliceStep = globalStep;
+                }
+                int minBillSec = rule == null || rule.getMinBillSec() == null ? 30 : Math.max(0, rule.getMinBillSec());
+                billableSec = Math.max(safeDuration, minBillSec);
+                billableSlices = (billableSec + sliceStep - 1) / sliceStep;
+                billableMinutes = (billableSec + 59) / 60;
+                BigDecimal pricePerSlice = unitPrice.multiply(new BigDecimal(sliceStep))
+                        .divide(new BigDecimal(60), 6, RoundingMode.HALF_UP);
+                amount = pricePerSlice.multiply(new BigDecimal(billableSlices));
             }
-            int minBillSec = rule == null || rule.getMinBillSec() == null ? 30 : Math.max(0, rule.getMinBillSec());
-            billableSec = Math.max(safeDuration, minBillSec);
-            billableSlices = (billableSec + sliceStep - 1) / sliceStep;
-            billableMinutes = (billableSec + 59) / 60;
-            BigDecimal pricePerSlice = unitPrice.multiply(new BigDecimal(sliceStep))
-                    .divide(new BigDecimal(60), 6, RoundingMode.HALF_UP);
-            amount = pricePerSlice.multiply(new BigDecimal(billableSlices));
         }
         if (MODE_SEAT.equals(billingMode) || MODE_MONTHLY.equals(billingMode)) {
             // 坐席/包月模式：通话不单独收费，费用在月度账单中按坐席或包月计
             amount = BigDecimal.ZERO;
-        } else if (connected && rule != null && rule.getMinCharge() != null
-                && amount.compareTo(BigDecimal.ZERO) > 0 && amount.compareTo(rule.getMinCharge()) < 0) {
+        } else if (connected && amount.compareTo(BigDecimal.ZERO) > 0
+                && rule != null && rule.getMinCharge() != null
+                && amount.compareTo(rule.getMinCharge()) < 0) {
             amount = rule.getMinCharge();
         }
-        amount = amount.setScale(2, RoundingMode.HALF_UP);
+        // 至少保留 4 位小数，避免 61 秒 0.132 被截成 0.13；返回时去掉无意义尾零便于断言与展示
+        amount = amount.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal resultAmount = amount.stripTrailingZeros();
+        if (resultAmount.scale() < 2) {
+            resultAmount = resultAmount.setScale(2, RoundingMode.HALF_UP);
+        }
+        amount = resultAmount;
 
         // 线路成本：仅接通话单按线路费率计算，与客户费共用同一套切片结果
         java.util.Date callTime = record.getCallTime() == null ? new Date() : record.getCallTime();
@@ -508,7 +527,8 @@ public class WhBillingService {
             minuteAmount = BigDecimal.ZERO;
         }
 
-        BigDecimal totalAmount = minuteAmount.add(seatAmount).add(monthlyAmount).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal totalAmount = minuteAmount.add(seatAmount).add(monthlyAmount)
+                .setScale(4, RoundingMode.HALF_UP);
 
         LambdaQueryWrapper<WhBillingInvoice> existWrapper = new LambdaQueryWrapper<>();
         existWrapper.eq(WhBillingInvoice::getTenantId, tenantId)
@@ -537,7 +557,7 @@ public class WhBillingService {
         invoice.setSeatAmount(seatAmount);
         invoice.setMonthlyAmount(monthlyAmount);
         invoice.setTotalAmount(totalAmount);
-        invoice.setTotalLineCost(totalLineCost.setScale(2, RoundingMode.HALF_UP));
+        invoice.setTotalLineCost(totalLineCost.setScale(4, RoundingMode.HALF_UP));
         invoice.setStatus("UNPAID");
         invoice.setRuleId(rule == null ? null : rule.getId());
         invoice.setRuleSnapshot(ruleSnapshot(rule, billingMode, unitPrice, seatCount));

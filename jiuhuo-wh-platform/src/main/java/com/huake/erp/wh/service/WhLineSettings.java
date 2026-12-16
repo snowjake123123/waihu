@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.huake.erp.common.context.TenantIgnoreContext;
 import com.huake.erp.wh.dao.mapper.WhConfigMapper;
 import com.huake.erp.wh.entity.WhConfig;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
@@ -18,6 +19,7 @@ import javax.annotation.Resource;
  * @since 2026-12-16
  */
 @Component
+@Slf4j
 public class WhLineSettings {
 
     /** 选路总开关，默认关闭 */
@@ -60,8 +62,17 @@ public class WhLineSettings {
         String raw = value(KEY_BILLING_STEP, null, "6");
         try {
             int step = Integer.parseInt(raw.trim());
-            return step == 60 ? 60 : 6;
+            if (step == 60) {
+                // 显式配置 60 表示运营主动回退旧分钟口径
+                return 60;
+            }
+            if (step != 6) {
+                log.warn("配置 {}={} 非法，已纠正为 6 秒（生效值 6）", KEY_BILLING_STEP, raw);
+                return 6;
+            }
+            return 6;
         } catch (NumberFormatException e) {
+            log.warn("配置 {}={} 不是数字，已纠正为 6 秒（生效值 6）", KEY_BILLING_STEP, raw);
             return 6;
         }
     }
