@@ -88,6 +88,10 @@ wh:
   # 留空则回退为本地库直查（仅本地联调使用）
   erp:
     base-url: ${WH_ERP_BASE_URL:}
+  # 跨域白名单：逗号分隔的完整来源（协议+域名+端口），留空=只允许同源
+  # 生产同源部署（nginx 反代 /api）保持留空；本地前后端分离联调见 application-local.yml.example
+  cors:
+    allowed-origins: ${WH_CORS_ALLOWED_ORIGINS:}
 
 logging:
   level:

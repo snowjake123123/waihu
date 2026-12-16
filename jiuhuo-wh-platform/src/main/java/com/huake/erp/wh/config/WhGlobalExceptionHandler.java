@@ -46,6 +46,15 @@ public class WhGlobalExceptionHandler {
     }
 
     /**
+     * 数据权限越权：统一 404（不可见）/ 403（无权操作），不依赖前端隐藏
+     */
+    @ExceptionHandler(com.huake.erp.wh.support.WhDataScopeDeniedException.class)
+    public BaseResult<Void> handleDataScopeDenied(com.huake.erp.wh.support.WhDataScopeDeniedException e) {
+        log.warn("数据权限拦截: code={} msg={}", e.getCode(), e.getMessage());
+        return BaseResult.ofFail(e.getCode(), e.getMessage());
+    }
+
+    /**
      * 业务异常：抛出 IllegalArgument/IllegalState 的提示直接透出
      */
     @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})

@@ -255,6 +255,13 @@
               </div>
               <el-switch v-model="form.autoWriteFollowUp" />
             </div>
+            <div class="switch-row">
+              <div class="switch-text">
+                <span class="switch-title">无角色默认菜单</span>
+                <p>开启：从未配置权限的账号仍可见工作台默认菜单（兼容历史行为）；关闭：严格 fail-close，无授权即空菜单</p>
+              </div>
+              <el-switch v-model="form.defaultMenuWhenNoRole" />
+            </div>
           </div>
 
           <div class="mock-tip">
@@ -374,7 +381,7 @@ const TAB_FIELDS = {
     'genericUrl', 'genericToken', 'genericTimeoutMs', 'feePerMinute'
   ],
   recording: ['recordingRetention', 'transcriptRetention'],
-  compliance: ['recordingPromptEnabled', 'desensitizationEnabled', 'autoWriteFollowUp'],
+  compliance: ['recordingPromptEnabled', 'desensitizationEnabled', 'autoWriteFollowUp', 'defaultMenuWhenNoRole'],
   ai: ['aiAnalysisEnabled', 'lowScoreThreshold', 'aiBaseUrl', 'aiApiKey', 'aiModel', 'aiTimeoutMs']
 }
 
@@ -453,6 +460,7 @@ export default {
         recordingPromptEnabled: true,
         desensitizationEnabled: true,
         autoWriteFollowUp: true,
+        defaultMenuWhenNoRole: true,
         aiAnalysisEnabled: true,
         lowScoreThreshold: 60,
         aiBaseUrl: 'https://llm-tjn8dfdei85rop6v.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
@@ -554,6 +562,7 @@ export default {
           this.form.recordingPromptEnabled = map['recording.prompt.enabled'] !== 'false'
           this.form.desensitizationEnabled = map['data.masking.enabled'] !== 'false'
           this.form.autoWriteFollowUp = map['followup.auto.write.enabled'] !== 'false'
+          this.form.defaultMenuWhenNoRole = map['menu.default.when.no.role'] !== 'false'
           this.form.aiAnalysisEnabled = map['ai.analysis.enabled'] !== 'false'
           this.form.lowScoreThreshold = Number(map['ai.low.score.threshold'] || 60)
           this.form.aiBaseUrl = map['ai.baseUrl'] || 'https://llm-tjn8dfdei85rop6v.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
@@ -632,6 +641,7 @@ export default {
         { configKey: 'recording.prompt.enabled', configValue: String(this.form.recordingPromptEnabled) },
         { configKey: 'data.masking.enabled', configValue: String(this.form.desensitizationEnabled) },
         { configKey: 'followup.auto.write.enabled', configValue: String(this.form.autoWriteFollowUp) },
+        { configKey: 'menu.default.when.no.role', configValue: String(this.form.defaultMenuWhenNoRole) },
         { configKey: 'ai.analysis.enabled', configValue: String(this.form.aiAnalysisEnabled) },
         { configKey: 'ai.low.score.threshold', configValue: String(this.form.lowScoreThreshold) },
         { configKey: 'ai.baseUrl', configValue: this.form.aiBaseUrl },

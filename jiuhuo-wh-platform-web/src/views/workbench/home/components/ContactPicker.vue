@@ -17,10 +17,10 @@
       />
     </el-tabs>
     <div v-if="isLocked" class="picker-lock-tip">
-      当前任务档案归属为「{{ lockTypeLabel }}」，仅可选该类型下的联系人；如需其他类型请先修改任务的档案归属。单位同事不受归属限制，可直接选择
+      当前任务档案归属为「{{ lockTypeLabel }}」，仅可选该类型下的联系人；如需其他类型请先修改任务的档案归属。「其他」不受归属限制，可直接选择
     </div>
 
-    <!-- 单位同事：直接选人，不再走「档案 → 联系人」两级 -->
+    <!-- 其他：直接选人（单位同事等未建档场景），不再走「档案 → 联系人」两级 -->
     <div v-if="isColleague" class="picker-colleague">
       <div class="picker-search">
         <el-input
@@ -207,7 +207,7 @@ const TABS = [
   { name: 'SUPPLIER', label: '供货商' },
   { name: 'LOGISTICS', label: '承运商' },
   { name: 'DEALINGS', label: '服务商' },
-  { name: 'COLLEAGUE', label: '单位同事' }
+  { name: 'COLLEAGUE', label: '其他' }
 ]
 
 // 任务的「档案归属」取值 → 选择联系人页签（历史 CARRIER 归到承运商）
@@ -262,7 +262,7 @@ export default {
     isColleague() {
       return this.activeType === 'COLLEAGUE'
     },
-    // 锁定时只留对应页签 + 单位同事，否则全部展示
+    // 锁定时只留对应页签 + 其他，否则全部展示
     visibleTabs() {
       if (!this.lockType) {
         return TABS
@@ -273,7 +273,7 @@ export default {
       if (!list.length) {
         return TABS
       }
-      // 单位同事不属于任何档案，不受档案归属限制，锁定时依然可选
+      // 「其他」不属于任何档案，不受档案归属限制，锁定时依然可选
       const colleague = TABS.filter(t => t.name === 'COLLEAGUE' && t.name !== tab)
       return list.concat(colleague)
     },
@@ -292,7 +292,7 @@ export default {
       return 'OTHER'
     },
     typeTip() {
-      return this.isColleague ? '单位同事' : (targetTypeLabel(this.activeType) || '档案') + '档案'
+      return this.isColleague ? '其他' : (targetTypeLabel(this.activeType) || '档案') + '档案'
     },
     pagedArchives() {
       const start = (this.archivePage.pageNum - 1) * this.archivePage.pageSize
@@ -361,7 +361,7 @@ export default {
         if (this.mergedLoading) {
           return '正在加载联系人…'
         }
-        return '所选档案没有登记联系电话，可关掉弹窗手填号码，或在「单位同事」页挑选'
+        return '所选档案没有登记联系电话，可关掉弹窗手填号码，或在「其他」页挑选'
       }
       if (!this.selectedArchiveId) {
         return '请先在上方选择档案'

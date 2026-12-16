@@ -9,6 +9,7 @@ import com.huake.erp.wh.auth.WhAuthSessionService;
 import com.huake.erp.wh.auth.WhTenantAdminInterceptor;
 import com.huake.erp.wh.auth.WhTokenUserResolver;
 import com.huake.erp.wh.config.WhAuthProperties;
+import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhRolePermissionService;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
@@ -59,6 +60,16 @@ public class WhAuthController {
 
     @Resource
     private WhAuthProperties whAuthProperties;
+
+    @Resource
+    private WhPlatformResolver whPlatformResolver;
+
+    /**
+     * 无角色/未配置权限时的默认菜单开关配置键。
+     * 默认 true：保持历史行为（普通坐席仍能看到工作台默认菜单）；
+     * 置为 false 则 fail-close，无任何授权即空菜单。
+     */
+    private static final String DEFAULT_MENU_SWITCH = "menu.default.when.no.role";
 
     /**
      * 当前登录人信息
@@ -206,7 +217,8 @@ public class WhAuthController {
     /**
      * 租户端权限：
      * 已配置角色权限 → 按并集严格生效（前端 fail-close）；
-     * 从未配置 → 企业管理员维持不限制（与历史行为一致），普通坐席给工作台默认菜单。
+     * 从未配置 → 企业管理员维持不限制（与历史行为一致），
+     * 普通坐席按开关 {@code menu.default.when.no.role} 决定给默认菜单还是空菜单（默认给默认菜单）。
      */
     private Map<String, Object> tenantPerms(SecurityUserInfo user, String tenantId, List<Long> roleIds) {
         Map<String, Object> perm = whRolePermissionService.userPerms("TENANT", tenantId, roleIds);
@@ -216,7 +228,20 @@ public class WhAuthController {
         if (whTenantAdminInterceptor.isTenantAdmin(user)) {
             return unrestrictedPerm();
         }
+        if (!defaultMenuEnabled(user.getTenantId())) {
+            return orEmptyPerm(null);
+        }
         return defaultTenantPerm();
+    }
+
+    /**
+     * 无角色/无权限配置时是否下发工作台默认菜单
+     */
+    private boolean defaultMenuEnabled(Long tenantId) {
+        // 登录换发阶段还没有绑定租户上下文，必须显式按用户所属租户读取配置
+        String value = whPlatformResolver.config(tenantId, DEFAULT_MENU_SWITCH, "true");
+        return !"false".equalsIgnoreCase(value == null ? "true" : value.trim())
+                && !"0".equals(value == null ? "" : value.trim());
     }
 
     /**

@@ -19,7 +19,7 @@ import com.huake.erp.wh.entity.WhOperationAudit;
 import com.huake.erp.wh.entity.WhTranscript;
 import com.huake.erp.wh.service.WhAiAnalysisService;
 import com.huake.erp.wh.service.WhCallRecordService;
-import com.huake.erp.wh.service.support.WhDataScopeHelper;
+import com.huake.erp.wh.service.support.WhDataScopeService;
 import com.huake.erp.wh.support.WhRecordingStore;
 import com.huake.erp.wh.support.WhTargetType;
 import com.huake.erp.wh.vo.req.WhCallRecordPageReqVo;
@@ -77,6 +77,9 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Resource
     private WhAsrClient whAsrClient;
 
+    @Resource
+    private WhDataScopeService whDataScopeService;
+
     /**
      * DIALING 僵尸收口已移到定时任务 {@link com.huake.erp.wh.job.WhCallMaintenanceJob}，
      * 分页查询只做读操作，避免每次翻页都触发批量写入。
@@ -107,7 +110,14 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
         applyDataScope(wrapper);
         List<WhCallRecord> records = whCallRecordMapper.selectList(wrapper);
         if (records.isEmpty()) {
-            return BaseResult.ofFail(4604, "所选记录不在可删除范围，或已被删除");
+            // 区分「越权」与「确实不存在」：越权统一 403，不存在 404
+            Long existing = whCallRecordMapper.selectCount(new LambdaQueryWrapper<WhCallRecord>()
+                    .in(WhCallRecord::getId, ids)
+                    .eq(WhCallRecord::getDeleteFlag, 0));
+            if (existing != null && existing > 0) {
+                return BaseResult.ofFail(403, "无权删除所选通话记录（不在数据范围内）");
+            }
+            return BaseResult.ofFail(404, "所选通话记录不存在或已删除");
         }
 
         List<Long> deletable = new ArrayList<>();
@@ -150,8 +160,9 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Override
     public BaseResult<WhCallRecordDetailRespVo> detail(Long id) {
         WhCallRecord entity = whCallRecordMapper.selectById(id);
-        if (entity == null || entity.getDeleteFlag() == 1) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (entity == null || entity.getDeleteFlag() == 1 || !whDataScopeService.canViewCallRecord(entity)) {
+            // 数据权限越权按「不存在」处理，不暴露记录是否存在
+            return BaseResult.ofFail(404, "通话记录不存在");
         }
         WhCallRecordDetailRespVo vo = new WhCallRecordDetailRespVo();
         BeanUtils.copyProperties(entity, vo);
@@ -161,8 +172,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Override
     public BaseResult<Map<String, Object>> recording(Long id) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在");
         }
         // 调听留操作日志（需求·权限与合规）
         writeAudit("PLAY_RECORDING", id, "在线调听通话录音，通话编号 " + record.getCallNo());
@@ -196,8 +207,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Override
     public BaseResult<Map<String, Object>> importRecording(Long id, MultipartFile file) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null || record.getDeleteFlag() == 1) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || record.getDeleteFlag() == 1 || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         if (file == null || file.isEmpty()) {
             return BaseResult.ofFail(4600, "请选择要导入的录音文件");
@@ -307,8 +318,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Override
     public BaseResult<Map<String, Object>> transcript(Long id) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在");
         }
         LambdaQueryWrapper<WhTranscript> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(WhTranscript::getCallRecordId, id).eq(WhTranscript::getDeleteFlag, 0).last("limit 1");
@@ -423,8 +434,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Transactional(rollbackFor = Exception.class)
     public BaseResult<Map<String, Object>> generateSummary(Long id) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         String code = record.getSummaryCode();
         if (code == null || code.isEmpty()) {
@@ -456,8 +467,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Transactional(rollbackFor = Exception.class)
     public BaseResult<Map<String, Object>> writeFollowUp(Long id) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         if (!StringUtils.hasText(record.getSummaryText())) {
             String text = buildSummaryText(record);
@@ -504,8 +515,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Transactional(rollbackFor = Exception.class)
     public BaseResult<Map<String, Object>> recognize(Long id) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         String company = record.getRecognizedCompany();
         String identity = record.getRecognizedIdentity();
@@ -535,8 +546,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Transactional(rollbackFor = Exception.class)
     public BaseResult<Map<String, Object>> claim(Long id, Map<String, Object> body) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         String targetType = body.get("targetType") == null
                 ? WhTargetType.CUSTOMER : WhTargetType.normalize(body.get("targetType").toString());
@@ -564,8 +575,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Transactional(rollbackFor = Exception.class)
     public BaseResult<Map<String, Object>> ignoreClaim(Long id) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         record.setClaimStatus("IGNORED");
         whCallRecordMapper.updateById(record);
@@ -580,8 +591,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Override
     public BaseResult<Map<String, Object>> retention(Long id) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         int recordingMonths = configInt("recording.retention.months", 6);
         int transcriptMonths = configInt("transcript.retention.months", 72);
@@ -609,8 +620,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Transactional(rollbackFor = Exception.class)
     public BaseResult<Map<String, Object>> setRetention(Long id, Map<String, Object> body) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         Map<String, Object> params = body == null ? new HashMap<>() : body;
         Integer recordingMonths = intOf(params.get("recordingMonths"));
@@ -704,8 +715,8 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     @Override
     public BaseResult<Map<String, Object>> followupDraft(Long id) {
         WhCallRecord record = whCallRecordMapper.selectById(id);
-        if (record == null) {
-            return BaseResult.ofFail(4600, "通话记录不存在");
+        if (record == null || !whDataScopeService.canViewCallRecord(record)) {
+            return BaseResult.ofFail(404, "通话记录不存在或无权限");
         }
         String draftText = record.getSummaryText();
         if (!StringUtils.hasText(draftText)) {
@@ -736,6 +747,7 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
         wrapper.eq(WhCallRecord::getDeleteFlag, 0)
                 .and(w -> w.isNull(WhCallRecord::getTargetId).or().eq(WhCallRecord::getTargetType, "OTHER"))
                 .and(w -> w.isNull(WhCallRecord::getClaimStatus).or().eq(WhCallRecord::getClaimStatus, "NONE"));
+        applyDataScope(wrapper);
         wrapper.orderByDesc(WhCallRecord::getCallTime).last("limit 100");
         List<WhCallRecord> records = whCallRecordMapper.selectList(wrapper);
 
@@ -858,21 +870,10 @@ public class WhCallRecordServiceImpl implements WhCallRecordService {
     }
 
     /**
-     * 按当前账号的数据权限收敛查询范围：SELF=仅本人、DEPT=本部门、其余（总经理/租户管理员）=全量
+     * 按当前账号的数据权限收敛查询范围：SELF=仅本人、DEPT=本组织、ALL=本租户全量
      */
     private void applyDataScope(LambdaQueryWrapper<WhCallRecord> wrapper) {
-        String scope = WhDataScopeHelper.currentScope();
-        if ("SELF".equals(scope)) {
-            Long uid = WhDataScopeHelper.currentUserId();
-            if (uid != null) {
-                wrapper.eq(WhCallRecord::getCallerUserId, uid);
-            }
-        } else if ("DEPT".equals(scope)) {
-            Long orgId = WhDataScopeHelper.currentOrgId();
-            if (orgId != null) {
-                wrapper.eq(WhCallRecord::getCallerOrgId, orgId);
-            }
-        }
+        whDataScopeService.applyCallRecordScope(wrapper);
     }
 
     private WhCallRecordPageRespVo toPageVo(WhCallRecord entity) {

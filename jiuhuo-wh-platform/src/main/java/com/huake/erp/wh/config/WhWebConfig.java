@@ -3,6 +3,7 @@ package com.huake.erp.wh.config;
 import com.huake.erp.wh.auth.WhAdminInterceptor;
 import com.huake.erp.wh.auth.WhAuthInterceptor;
 import com.huake.erp.wh.auth.WhTenantAdminInterceptor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
@@ -15,7 +16,10 @@ import java.util.Set;
 
 /**
  * Web 配置
- * 独立平台需要单独部署域名，先放开跨域以便前端直连；生产可通过网关收敛
+ * <p>
+ * 跨域默认关闭（同源部署，生产用 nginx 反代 /api），仅在 {@code wh.cors.allowed-origins}
+ * 显式配置白名单时放开，本地联调可在 application-local.yml 里填 http://localhost:8083。
+ * </p>
  *
  * @author mcf
  * @since 2026-11-20
@@ -49,6 +53,10 @@ public class WhWebConfig implements WebMvcConfigurer {
     @Resource
     private WhAuthProperties whAuthProperties;
 
+    /** 跨域白名单：逗号分隔，留空=只允许同源 */
+    @Value("${wh.cors.allowed-origins:}")
+    private String allowedOrigins;
+
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         Set<String> excludePaths = new LinkedHashSet<>(Arrays.asList(DEFAULT_EXCLUDE_PATHS));
@@ -79,8 +87,29 @@ public class WhWebConfig implements WebMvcConfigurer {
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
+        String[] origins = allowedOrigins == null ? new String[0]
+                : Arrays.stream(allowedOrigins.split(","))
+                        .map(String::trim)
+                        .filter(origin -> !origin.isEmpty())
+                        .toArray(String[]::new);
+        if (origins.length == 0) {
+            // 默认同源：不注册任何跨域来源，浏览器跨域请求会被直接拒绝
+            return;
+        }
+        boolean wildcard = Arrays.stream(origins).anyMatch(origin -> origin.contains("*"));
+        if (wildcard) {
+            // 通配符来源不能与 credentials 同时使用 allowedOrigins，需走 pattern
+            registry.addMapping("/**")
+                    .allowedOriginPatterns(origins)
+                    .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                    .allowedHeaders("*")
+                    .exposedHeaders("Authorization")
+                    .allowCredentials(true)
+                    .maxAge(3600);
+            return;
+        }
         registry.addMapping("/**")
-                .allowedOriginPatterns("*")
+                .allowedOrigins(origins)
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
                 .exposedHeaders("Authorization")

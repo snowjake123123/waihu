@@ -10,10 +10,12 @@ import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
 import com.huake.erp.wh.entity.WhCallRecord;
 import com.huake.erp.wh.entity.WhCallTask;
 import com.huake.erp.wh.entity.WhCallTaskCustomer;
+import com.huake.erp.wh.entity.WhSeat;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
 import com.huake.erp.wh.service.WhCallCdrService;
 import com.huake.erp.wh.service.WhPostcallService;
+import com.huake.erp.wh.service.WhSeatService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -81,6 +83,9 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
 
     @Resource
     private WhPostcallService whPostcallService;
+
+    @Resource
+    private WhSeatService whSeatService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -177,7 +182,6 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         }
 
         String targetStatus = mergeStatus(currentStatus, incomingStatus);
-        int targetDuration = Math.max(currentDuration, incomingDuration);
         boolean finalStatus = isFinal(targetStatus);
         Date now = new Date();
         boolean hasRecording = recordingUrl != null || hasText(record.getRecordingUrl());
@@ -185,6 +189,23 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         Date recordingExpire = record.getRecordingExpire();
         if (recordingUrl != null || (hasRecording && recordingExpire == null)) {
             recordingExpire = plusMonths(now, retentionMonths(record));
+        }
+
+        // 接通时间：CDR 的 duration 是「接通后通话时长」，没有接通时间时反推回写，
+        // 让 answer_time 始终是接通时刻而不是发起时刻，振铃部分不再进入计时。
+        Date answerTime = record.getAnswerTime();
+        boolean durationEstimated = answerTime == null && currentDuration > 0;
+        if (answerTime == null && STATUS_CONNECTED.equals(targetStatus) && incomingDuration > 0) {
+            Date derived = new Date((endTime == null ? now.getTime() : endTime.getTime()) - incomingDuration * 1000L);
+            if (record.getCallTime() != null && derived.before(record.getCallTime())) {
+                derived = record.getCallTime();
+            }
+            answerTime = derived;
+        }
+        int targetDuration = Math.max(currentDuration, incomingDuration);
+        // 没有接通信号时算出的时长含振铃，属于估算值；CDR 权威时长直接替换，避免振铃被计费
+        if (durationEstimated && incomingDuration > 0) {
+            targetDuration = incomingDuration;
         }
 
         // 只有接通才计费；金额按最终时长重算，同一条用量按差额补记，保证状态/时长/金额一致
@@ -212,6 +233,9 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         if (endTime != null) {
             update.set("call_end_time", endTime);
         }
+        if (record.getAnswerTime() == null && answerTime != null) {
+            update.set("answer_time", answerTime);
+        }
         if (recordingUrl != null) {
             update.set("recording_url", recordingUrl);
         }
@@ -226,6 +250,9 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         record.setDurationSec(targetDuration);
         record.setFee(fee);
         record.setCallEndTime(endTime);
+        if (record.getAnswerTime() == null && answerTime != null) {
+            record.setAnswerTime(answerTime);
+        }
         if (recordingUrl != null) {
             record.setRecordingUrl(recordingUrl);
         }
@@ -238,9 +265,30 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         }
         if (finalStatus) {
             syncTaskCustomer(record);
+            releaseSeatAfterCall(record);
             enqueuePostcallAfterCommit(record);
         }
         return result(record, false, "接收成功");
+    }
+
+    /**
+     * CDR 回调结束通话后同步释放坐席占用：否则坐席会停留在振铃/通话中，
+     * 无法小休或下线（真实环境以回调为准，手动挂断只是兜底）。
+     */
+    private void releaseSeatAfterCall(WhCallRecord record) {
+        if (record.getCallerUserId() == null) {
+            return;
+        }
+        try {
+            WhSeat seat = whSeatService.findByUserId(record.getCallerUserId());
+            if (seat == null) {
+                return;
+            }
+            whSeatService.systemState(seat.getId(), "ACW", record.getId(), record.getTaskId(), "CDR 回调结束通话");
+        } catch (Exception e) {
+            // 坐席状态同步失败不影响话单结算，可由心跳/扫描任务兜底纠正
+            log.warn("CDR 回调后同步坐席状态失败，callRecordId={}：{}", record.getId(), e.getMessage());
+        }
     }
 
     /**

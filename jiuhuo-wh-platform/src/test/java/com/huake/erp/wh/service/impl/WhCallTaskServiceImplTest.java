@@ -12,6 +12,7 @@ import com.huake.erp.wh.dao.mapper.WhTaskDispatchLogMapper;
 import com.huake.erp.wh.dao.mapper.WhTaskProgressSnapshotMapper;
 import com.huake.erp.wh.entity.WhCallTask;
 import com.huake.erp.wh.entity.WhTaskProgressSnapshot;
+import com.huake.erp.wh.service.support.WhDataScopeService;
 import com.huake.erp.wh.service.support.WhTaskProgressSupport;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
@@ -57,6 +58,8 @@ class WhCallTaskServiceImplTest {
     private WhTaskProgressSnapshotMapper whTaskProgressSnapshotMapper;
     @Mock
     private WhTaskProgressSupport whTaskProgressSupport;
+    @Mock
+    private WhDataScopeService whDataScopeService;
 
     @InjectMocks
     private WhCallTaskServiceImpl service;
@@ -145,14 +148,14 @@ class WhCallTaskServiceImplTest {
     }
 
     @Test
-    @DisplayName("任务不存在：统一 4701")
+    @DisplayName("任务不存在：统一 404")
     void progressRejectsMissingTask() {
         when(whCallTaskMapper.selectById(anyLong())).thenReturn(null);
 
         BaseResult<Map<String, Object>> result = service.progress(1L);
 
         assertFalse(result.isSuccess());
-        assertEquals(4701, result.getCode());
+        assertEquals(404, result.getCode());
     }
 
     @Test
@@ -160,6 +163,8 @@ class WhCallTaskServiceImplTest {
     void progressTrendReadsSnapshots() {
         WhTaskProgressSnapshot snapshot = new WhTaskProgressSnapshot();
         snapshot.setTaskId(1L);
+        when(whCallTaskMapper.selectById(1L)).thenReturn(task("PENDING"));
+        when(whDataScopeService.canViewTask(any())).thenReturn(true);
         when(whTaskProgressSnapshotMapper.selectList(any())).thenReturn(Collections.singletonList(snapshot));
 
         BaseResult<List<WhTaskProgressSnapshot>> result = service.progressTrend(1L, 24);
@@ -182,7 +187,7 @@ class WhCallTaskServiceImplTest {
     }
 
     @Test
-    @DisplayName("暂停：普通坐席不能暂停他人任务，返回 4703")
+    @DisplayName("暂停：普通坐席不能暂停他人任务，返回 403")
     void pauseRejectsOtherSeat() {
         loginAs(99L);
         when(whCallTaskMapper.selectById(1L)).thenReturn(task("PENDING"));
@@ -190,13 +195,13 @@ class WhCallTaskServiceImplTest {
         BaseResult<Map<String, Object>> result = service.pause(1L, "越权暂停");
 
         assertFalse(result.isSuccess());
-        assertEquals(4703, result.getCode());
+        assertEquals(403, result.getCode());
         verify(whCallTaskMapper, never()).update(any(), any());
         verify(whTaskDispatchLogMapper, never()).insert(any(com.huake.erp.wh.entity.WhTaskDispatchLog.class));
     }
 
     @Test
-    @DisplayName("继续：普通坐席不能继续他人任务，返回 4703")
+    @DisplayName("继续：普通坐席不能继续他人任务，返回 403")
     void resumeRejectsOtherSeat() {
         loginAs(99L);
         when(whCallTaskMapper.selectById(1L)).thenReturn(task("PAUSED"));
@@ -204,7 +209,7 @@ class WhCallTaskServiceImplTest {
         BaseResult<Map<String, Object>> result = service.resume(1L);
 
         assertFalse(result.isSuccess());
-        assertEquals(4703, result.getCode());
+        assertEquals(403, result.getCode());
         verify(whCallTaskMapper, never()).update(any(), any());
     }
 
@@ -214,6 +219,7 @@ class WhCallTaskServiceImplTest {
         loginAs(11L);
         WhCallTask task = task("PENDING");
         when(whCallTaskMapper.selectById(1L)).thenReturn(task);
+        when(whDataScopeService.canViewTask(any())).thenReturn(true);
         when(whCallTaskMapper.update(any(), any())).thenReturn(1);
         when(whTaskProgressSupport.progress(any())).thenReturn(progress("PAUSED"));
 

@@ -8,6 +8,7 @@ import com.huake.erp.wh.dao.mapper.WhLineRateMapper;
 import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
 import com.huake.erp.wh.dao.mapper.WhPlatformAppMapper;
 import com.huake.erp.wh.dao.mapper.WhTenantAccountMapper;
+import com.huake.erp.wh.entity.WhArrears;
 import com.huake.erp.wh.entity.WhBillingRule;
 import com.huake.erp.wh.entity.WhBillingUsage;
 import com.huake.erp.wh.entity.WhCallRecord;
@@ -40,8 +41,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -395,6 +398,56 @@ class WhBillingServiceTest {
         assertEquals(77L, usage.getLineRateId());
         assertEquals(0, usage.getLineUnitPrice().compareTo(new BigDecimal("0.12")));
         assertEquals(0, usage.getLineCost().compareTo(new BigDecimal("0.132")));
+    }
+
+    @Test
+    @DisplayName("F1：CDR 二次结算欠费明细按通话补差，不再插新行撞唯一键被吞")
+    void arrearsDetailIsToppedUpByCall() {
+        WhBillingRule rule = new WhBillingRule();
+        rule.setId(5L);
+        rule.setTenantId(88L);
+        rule.setOrgId(0L);
+        rule.setStatus(1);
+        rule.setDeleteFlag(0);
+        rule.setBillingMode("MINUTE");
+        rule.setUnitPrice(new BigDecimal("0.12"));
+        rule.setBillStepSec(6);
+        rule.setMinBillSec(30);
+        rule.setMinCharge(BigDecimal.ZERO);
+        when(whBillingRuleMapper.selectList(any())).thenReturn(Collections.singletonList(rule));
+        // 首次结算 60s → 0.12 元，明细行已存在
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(usage(5001L, 0.12, 1, 60));
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("0.00")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
+        when(whArrearsMapper.topUpByCallRecord(eq(5001L), any(BigDecimal.class), anyString())).thenReturn(1);
+
+        // CDR 回报 120s → 0.24 元，差额 0.12 全部欠费
+        BigDecimal fee = whBillingService.settle(record(5001L, "CONNECTED"), "CONNECTED", 120, 88L, 0L);
+
+        assertEquals(new BigDecimal("0.24"), fee);
+        ArgumentCaptor<BigDecimal> deltaCaptor = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(whArrearsMapper).topUpByCallRecord(eq(5001L), deltaCaptor.capture(), anyString());
+        assertEquals(0, deltaCaptor.getValue().compareTo(new BigDecimal("0.12")));
+        // 已有明细行：只补差，绝不重复插入
+        verify(whArrearsMapper, never()).insert(any(WhArrears.class));
+    }
+
+    @Test
+    @DisplayName("F1：首次欠费仍插明细行，并发撞唯一键后改为补差")
+    void arrearsDetailFallsBackToTopUpOnDuplicate() {
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("0.00")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
+        when(whArrearsMapper.topUpByCallRecord(eq(5002L), any(BigDecimal.class), anyString())).thenReturn(0, 1);
+        when(whArrearsMapper.insert(any(WhArrears.class))).thenThrow(new DuplicateKeyException("uk_arrears_call"));
+
+        whBillingService.settle(record(5002L, "CONNECTED"), "CONNECTED", 60, 88L, 0L);
+
+        verify(whArrearsMapper, times(2)).topUpByCallRecord(eq(5002L), any(BigDecimal.class), anyString());
+        verify(whArrearsMapper).insert(any(WhArrears.class));
     }
 
     private WhCallRecord record(Long id, String status) {

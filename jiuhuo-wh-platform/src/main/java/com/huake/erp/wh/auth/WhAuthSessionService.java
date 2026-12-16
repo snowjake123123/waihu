@@ -3,12 +3,14 @@ package com.huake.erp.wh.auth;
 import com.huake.erp.wh.config.WhAuthProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.regex.Pattern;
 
 /**
@@ -17,7 +19,8 @@ import java.util.regex.Pattern;
  * 浏览器侧不再保存 ERP 令牌：ERP 入口只带一次性 {@code code}，前端拿 code 换发一个
  * HttpOnly 会话 Cookie（{@code WH_SESSION}），令牌只存在服务端 Redis 里。
  * <ul>
- *     <li>code 一次性：{@code GETDEL} 原子消费，重复使用直接失败；</li>
+ *     <li>code 一次性：Lua 脚本原子「读取 + 删除」，重复使用直接失败；
+ *         （{@code GETDEL} 需要 Redis 6.2+，Lua 方案兼容旧版本且同样原子）</li>
  *     <li>会话票据随机 32 字节，Redis 里映射到 ERP 令牌，过期时间与 ERP 会话同量级；</li>
  *     <li>令牌不出现在 URL、浏览器历史、前端存储与反向代理日志里。</li>
  * </ul>
@@ -42,6 +45,13 @@ public class WhAuthSessionService {
     private static final Pattern CODE_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{32,64}$");
 
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** 原子消费入口 code：GET 后立即 DEL，兼容 Redis 6.2 以下的 GETDEL 缺失 */
+    private static final DefaultRedisScript<String> CONSUME_SCRIPT = new DefaultRedisScript<>(
+            "local v = redis.call('GET', KEYS[1]) "
+                    + "if v then redis.call('DEL', KEYS[1]) end "
+                    + "return v",
+            String.class);
 
     @Resource
     private StringRedisTemplate stringRedisTemplate;
@@ -76,7 +86,8 @@ public class WhAuthSessionService {
             return null;
         }
         try {
-            String erpToken = stringRedisTemplate.opsForValue().getAndDelete(CODE_KEY_PREFIX + code.trim());
+            String erpToken = stringRedisTemplate.execute(CONSUME_SCRIPT,
+                    Collections.singletonList(CODE_KEY_PREFIX + code.trim()));
             if (erpToken == null || erpToken.trim().isEmpty()) {
                 return null;
             }

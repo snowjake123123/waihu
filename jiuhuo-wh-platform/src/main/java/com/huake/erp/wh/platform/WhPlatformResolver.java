@@ -179,6 +179,22 @@ public class WhPlatformResolver {
     }
 
     /**
+     * 指定租户读取配置：登录态/回调等没有绑定租户上下文的场景使用
+     *
+     * @param tenantId     租户 id，为空时只取全局配置
+     * @param key          配置键
+     * @param defaultValue 缺省值
+     * @return 配置值
+     */
+    public String config(Long tenantId, String key, String defaultValue) {
+        String fromConfig = rawConfig(key, tenantId, null);
+        if (hasText(fromConfig)) {
+            return fromConfig.trim();
+        }
+        return defaultValue;
+    }
+
+    /**
      * 当前线路绑定关系摘要，供前端展示。
      *
      * @return 摘要

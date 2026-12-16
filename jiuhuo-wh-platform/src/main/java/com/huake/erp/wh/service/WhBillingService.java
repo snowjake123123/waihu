@@ -362,23 +362,47 @@ public class WhBillingService {
         whTenantAccountMapper.applySettlement(account.getId(), fromBalance, shortfall, nextStatus);
 
         if (shortfall.compareTo(BigDecimal.ZERO) > 0) {
-            WhArrears item = new WhArrears();
-            item.setTenantId(tenantId);
-            item.setTenantName(account.getTenantName());
-            item.setOrgId(orgId == null ? 0L : orgId);
-            item.setCallRecordId(record.getId());
-            item.setCallNo(record.getCallNo());
-            item.setCallerUserId(record.getCallerUserId());
-            item.setCallerUserName(record.getCallerUserName());
-            item.setPeriod(period == null ? periodOf(new Date()) : period);
-            item.setAmount(shortfall);
-            item.setPaidAmount(BigDecimal.ZERO);
-            item.setStatus("UNPAID");
-            item.setSource("CALL");
-            item.setRemark(amount.compareTo(shortfall) == 0 ? "余额不足，整笔欠费" : "余额不足，差额欠费");
-            item.setCreateTime(new Date());
-            item.setDeleteFlag(0);
+            recordArrears(record, account, tenantId, orgId, period, amount, shortfall);
+        }
+    }
+
+    /**
+     * 写欠费明细：一条通话只有一条明细（唯一键 {@code uk_arrears_call}），
+     * 二次结算（CDR 补差）产生的新增欠费按通话累加到已有行，避免被唯一键吞掉后
+     * 账户欠费 0.24 而明细仍只有 0.12。
+     */
+    private void recordArrears(WhCallRecord record, WhTenantAccount account, Long tenantId, Long orgId,
+                               String period, BigDecimal amount, BigDecimal shortfall) {
+        String remark = amount.compareTo(shortfall) == 0 ? "余额不足，整笔欠费" : "余额不足，差额欠费";
+        int toppedUp = whArrearsMapper.topUpByCallRecord(record.getId(), shortfall, remark);
+        if (toppedUp > 0) {
+            log.info("欠费明细按通话补差：callRecordId={} 新增欠费 {}，累计已补记到已有明细",
+                    record.getId(), shortfall);
+            return;
+        }
+        WhArrears item = new WhArrears();
+        item.setTenantId(tenantId);
+        item.setTenantName(account.getTenantName());
+        item.setOrgId(orgId == null ? 0L : orgId);
+        item.setCallRecordId(record.getId());
+        item.setCallNo(record.getCallNo());
+        item.setCallerUserId(record.getCallerUserId());
+        item.setCallerUserName(record.getCallerUserName());
+        item.setPeriod(period == null ? periodOf(new Date()) : period);
+        item.setAmount(shortfall);
+        item.setPaidAmount(BigDecimal.ZERO);
+        item.setStatus("UNPAID");
+        item.setSource("CALL");
+        item.setRemark(remark);
+        item.setCreateTime(new Date());
+        item.setDeleteFlag(0);
+        try {
             whArrearsMapper.insert(item);
+        } catch (DuplicateKeyException e) {
+            // 并发：另一个结算刚插入了同一通话的明细，改为补差
+            if (whArrearsMapper.topUpByCallRecord(record.getId(), shortfall, remark) == 0) {
+                throw e;
+            }
         }
     }
 

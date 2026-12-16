@@ -225,6 +225,54 @@ class WhCallCdrServiceImplTest {
         verify(whBillingService).settle(any(), eq("CONNECTED"), eq(60), eq(88L), any());
     }
 
+    @Test
+    @DisplayName("F3：CDR 时长按接通时刻回写 answer_time，无接通信号时的含振铃估算时长被替换")
+    void cdrBackfillsAnswerTimeAndDropsRingingEstimate() {
+        // 手工挂断时没有接通信号：先按发起时间估算出 90 秒（含振铃），answer_time 为空
+        WhCallRecord record = record(1008L, 88L, "CONNECTED");
+        record.setCallTime(new Date(System.currentTimeMillis() - 120_000L));
+        record.setDurationSec(90);
+        record.setAnswerTime(null);
+        when(whCallRecordMapper.selectOne(any())).thenReturn(record);
+        when(whBillingService.settle(any(), anyString(), anyInt(), any(), any()))
+                .thenReturn(new BigDecimal("0.30"));
+
+        whCallCdrService.handleCallback(body("WH-ANSWER", 60, "CONNECTED", null));
+
+        // 平台话单 60 秒 = 接通后的通话时长，振铃 30 秒不计费，时长按 60 秒计
+        verify(whBillingService).settle(any(), eq("CONNECTED"), eq(60), eq(88L), any());
+        ArgumentCaptor<WhCallRecord> billingCaptor = ArgumentCaptor.forClass(WhCallRecord.class);
+        verify(whBillingService).settle(billingCaptor.capture(), anyString(), anyInt(), any(), any());
+        assertNotNull(billingCaptor.getValue().getAnswerTime(), "CDR 到达后必须回写接通时间");
+        long answerOffset = billingCaptor.getValue().getAnswerTime().getTime()
+                - billingCaptor.getValue().getCallTime().getTime();
+        assertEquals(60_000L, answerOffset, 2_000L);
+
+        ArgumentCaptor<UpdateWrapper<WhCallRecord>> captor = ArgumentCaptor.forClass(UpdateWrapper.class);
+        verify(whCallRecordMapper).update(any(), captor.capture());
+        assertTrue(captor.getValue().getSqlSet().contains("answer_time"));
+    }
+
+    @Test
+    @DisplayName("F3：已有 answer_time 不被 CDR 覆盖，时长只向上补差")
+    void cdrKeepsExistingAnswerTime() {
+        WhCallRecord record = record(1010L, 88L, "CONNECTED");
+        record.setCallTime(new Date(System.currentTimeMillis() - 120_000L));
+        record.setAnswerTime(new Date(System.currentTimeMillis() - 60_000L));
+        record.setDurationSec(60);
+        record.setCallEndTime(new Date());
+        when(whCallRecordMapper.selectOne(any())).thenReturn(record);
+        when(whBillingService.settle(any(), anyString(), anyInt(), any(), any()))
+                .thenReturn(new BigDecimal("0.30"));
+
+        whCallCdrService.handleCallback(body("WH-KEEP", 80, "CONNECTED", null));
+
+        verify(whBillingService).settle(any(), eq("CONNECTED"), eq(80), eq(88L), any());
+        ArgumentCaptor<UpdateWrapper<WhCallRecord>> captor = ArgumentCaptor.forClass(UpdateWrapper.class);
+        verify(whCallRecordMapper).update(any(), captor.capture());
+        assertFalse(captor.getValue().getSqlSet().contains("answer_time"));
+    }
+
     private WhCallRecord record(Long id, Long tenantId, String status) {
         WhCallRecord record = new WhCallRecord();
         record.setId(id);
