@@ -40,11 +40,7 @@
         </el-form-item>
         <el-form-item label="档案归属">
           <el-select v-model="queryParams.targetType" placeholder="全部" clearable style="width: 130px">
-            <el-option label="客户" value="CUSTOMER" />
-            <el-option label="供货商" value="SUPPLIER" />
-            <el-option label="承运商" value="CARRIER" />
-            <el-option label="服务商" value="DEALINGS" />
-            <el-option label="单位同事" value="OTHER" />
+            <el-option v-for="t in targetTypeOptions" :key="t.value" :label="t.label" :value="t.value" />
           </el-select>
         </el-form-item>
         <el-form-item label="通话状态">
@@ -530,7 +526,12 @@ import {
   exportWhCallRecordAPI,
   getWhSelectorUsersAPI
 } from '@/api/wh'
-import { getToken } from '@/utils/auth'
+import {
+  TARGET_TYPE_OPTIONS,
+  normalizeTargetType,
+  targetTypeLabel as targetLabel,
+  targetTypeTag as targetTag
+} from '@/utils/wh-target-type'
 import { getWhPostcallStatusAPI, retryWhPostcallAPI, skipWhPostcallAPI } from '@/api/wh/postcall'
 
 export default {
@@ -544,6 +545,7 @@ export default {
       tableData: [],
       total: 0,
       dateRange: [],
+      targetTypeOptions: TARGET_TYPE_OPTIONS,
       queryParams: {
         keyword: '',
         callerUserIds: [],
@@ -676,12 +678,10 @@ export default {
       return Number(fee).toFixed(2)
     },
     targetTypeText(type) {
-      const map = { CUSTOMER: '客户', SUPPLIER: '供货商', CARRIER: '承运商', DEALINGS: '服务商', LOGISTICS: '承运商', OTHER: '单位同事' }
-      return map[type] || '单位同事'
+      return targetLabel(type) || '其他'
     },
     targetTypeTag(type) {
-      const map = { CUSTOMER: '', SUPPLIER: 'success', CARRIER: 'warning', LOGISTICS: 'warning', OTHER: 'info' }
-      return map[type] || 'info'
+      return targetTag(type)
     },
     statusText(status) {
       const map = { DIALING: '通话中', CONNECTED: '已接通', NO_ANSWER: '未接通', BUSY: '占线', INVALID: '呼叫失败' }
@@ -703,12 +703,13 @@ export default {
         this.$message.info('该通话未关联档案')
         return
       }
+      const type = normalizeTargetType(row.targetType)
       const routeMap = {
         CUSTOMER: { name: 'CustomerDetail', idKey: 'customerId', extra: { type: 1 } },
         SUPPLIER: { name: 'SupplierDetail', idKey: 'supplierId', extra: {} },
         LOGISTICS: { name: 'CarrierDetail', idKey: 'carrierId', extra: {} }
       }
-      const cfg = routeMap[row.targetType]
+      const cfg = routeMap[type]
       if (!cfg) {
         this.$message.info('该通话属于其他类，无对应档案')
         return
@@ -1036,12 +1037,11 @@ export default {
       })
     },
     /**
-     * 手工导入的录音需要带登录态取二进制；<audio :src> 不会自动带 Authorization
+     * 手工导入的录音需要带登录态取二进制；登录态在同源 HttpOnly Cookie 里，fetch 默认会带上
      */
     loadLocalAudio(id) {
-      const token = getToken()
-      fetch('/api/wh/record/' + id + '/recording/audio', {
-        headers: token ? { Authorization: 'Bearer ' + token } : {}
+      fetch((import.meta.env.VITE_API_BASE_URL || '/api') + '/wh/record/' + id + '/recording/audio', {
+        credentials: 'same-origin'
       }).then(res => {
         if (!res.ok) throw new Error('录音读取失败')
         return res.blob()

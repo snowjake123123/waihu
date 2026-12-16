@@ -317,6 +317,7 @@ import {
   previewWhTaskImportAPI, downloadWhTaskTemplateAPI
 } from '@/api/wh'
 import { getWhTaskProgressBatchAPI, pauseWhTaskAPI, resumeWhTaskAPI } from '@/api/wh/task'
+import { TARGET_TYPE_OPTIONS, targetTypeLabel as targetLabel } from '@/utils/wh-target-type'
 import ContactPicker from '../home/components/ContactPicker.vue'
 import TaskProgressDrawer from './components/TaskProgressDrawer.vue'
 import TaskAssignDrawer from './components/TaskAssignDrawer.vue'
@@ -345,13 +346,10 @@ export default {
       customerList: [],
       userOptions: [],
       userLoading: false,
-      archiveTypes: [
-        { label: '客户', value: 'CUSTOMER' },
-        { label: '供货商', value: 'SUPPLIER' },
-        { label: '承运商', value: 'CARRIER' },
-        { label: '服务商', value: 'DEALINGS' },
-        { label: '单位同事', value: 'OTHER' }
-      ],
+      archiveTypes: TARGET_TYPE_OPTIONS.concat([
+        { label: '营销线索', value: 'CLUE' },
+        { label: '手工名单', value: 'MANUAL' }
+      ]),
       statusFilters: [
         { text: '待拨', value: 'PENDING' },
         { text: '拨打中', value: 'DIALING' },
@@ -359,13 +357,10 @@ export default {
         { text: '已完成', value: 'DONE' },
         { text: '已关闭', value: 'CLOSED' }
       ],
-      sourceTypeFilters: [
-        { text: '客户', value: 'CUSTOMER' },
-        { text: '供货商', value: 'SUPPLIER' },
-        { text: '承运商', value: 'CARRIER' },
-        { text: '服务商', value: 'DEALINGS' },
-        { text: '单位同事', value: 'OTHER' }
-      ],
+      sourceTypeFilters: TARGET_TYPE_OPTIONS.map(t => ({ text: t.label, value: t.value })).concat([
+        { text: '营销线索', value: 'CLUE' },
+        { text: '手工名单', value: 'MANUAL' }
+      ]),
       taskContactVisible: false,
       extraContacts: [],
       // 批量导入
@@ -434,7 +429,11 @@ export default {
       return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
     },
     formatDay(t) { return this.dateInput(t) || '-' },
-    sourceTypeText(t) { return {CUSTOMER:'客户',SUPPLIER:'供货商',CARRIER:'承运商',DEALINGS:'服务商',LOGISTICS:'承运商',OTHER:'单位同事',CLUE:'营销线索',MANUAL:'手工名单'}[t]||t },
+    sourceTypeText(t) {
+      if (t === 'CLUE') return '营销线索'
+      if (t === 'MANUAL') return '手工名单'
+      return targetLabel(t) || t
+    },
     statusText(s) { return {PENDING:'待拨',DIALING:'拨打中',PAUSED:'已暂停',DONE:'已完成',CLOSED:'已关闭'}[s]||s },
     statusTag(s) { return {PENDING:'info',DIALING:'warning',PAUSED:'warning',DONE:'success',CLOSED:'danger'}[s]||'' },
     dialStatusText(s) { return {PENDING:'待拨',DIALING:'回拨中',CONNECTED:'接通',UNREACHED:'未接通'}[s]||s },

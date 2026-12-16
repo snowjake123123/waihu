@@ -120,10 +120,11 @@ const VALUE_LABELS = {
   targetType: {
     CUSTOMER: '客户',
     SUPPLIER: '供货商',
+    LOGISTICS: '承运商',
+    // 历史取值：读取兼容，新数据不再写入
     CARRIER: '承运商',
     DEALINGS: '服务商',
-    LOGISTICS: '承运商',
-    OTHER: '单位同事'
+    OTHER: '其他'
   },
   claimStatus: {
     NONE: '未认领',
