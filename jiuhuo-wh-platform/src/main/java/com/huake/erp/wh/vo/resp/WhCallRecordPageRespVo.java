@@ -71,6 +71,9 @@ public class WhCallRecordPageRespVo {
     @ApiModelProperty(value = "转写状态")
     private String transcriptStatus;
 
+    @ApiModelProperty(value = "后处理聚合状态：NONE/PENDING/RUNNING/PARTIAL/SUCCESS/FAILED/SKIPPED")
+    private String postcallStatus;
+
     @ApiModelProperty(value = "费用（元）")
     private BigDecimal fee;
 

@@ -93,10 +93,17 @@ const OPS_MENUS = [
     ]
   },
   {
+    title: '自动化与运维',
+    items: [
+      { path: '/platform/postcall', title: '后处理队列', icon: List, permKey: 'menu.platform.postcall' }
+    ]
+  },
+  {
     title: '计费与收入',
     items: [
       { path: '/platform/rule', title: '计费规则', icon: PriceTag, permKey: 'menu.platform.rule' },
       { path: '/platform/usage', title: '用量与对账', icon: List, permKey: 'menu.platform.usage' },
+      { path: '/platform/recharge', title: '充值管理', icon: Wallet, permKey: 'menu.platform.recharge' },
       { path: '/platform/invoice', title: '账单', icon: Wallet, permKey: 'menu.platform.invoice' }
     ]
   },

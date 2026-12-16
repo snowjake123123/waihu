@@ -39,9 +39,21 @@ public class WhBillingInvoice {
     @TableField(value = "org_name")
     private String orgName;
 
+    @ApiModelProperty(value = "账单号 BL+yyyyMM+序号")
+    @TableField(value = "bill_no")
+    private String billNo;
+
     @ApiModelProperty(value = "账期 yyyy-MM")
     @TableField(value = "period")
     private String period;
+
+    @ApiModelProperty(value = "账期起（含）")
+    @TableField(value = "period_start")
+    private Date periodStart;
+
+    @ApiModelProperty(value = "账期止（含）")
+    @TableField(value = "period_end")
+    private Date periodEnd;
 
     @ApiModelProperty(value = "通话次数")
     @TableField(value = "total_calls")
@@ -71,6 +83,34 @@ public class WhBillingInvoice {
     @TableField(value = "total_amount")
     private BigDecimal totalAmount;
 
+    @ApiModelProperty(value = "期初余额")
+    @TableField(value = "period_start_balance")
+    private BigDecimal periodStartBalance;
+
+    @ApiModelProperty(value = "本期充值合计（含赠送）")
+    @TableField(value = "recharge_amount")
+    private BigDecimal rechargeAmount;
+
+    @ApiModelProperty(value = "本期调整（补计/冲抵，可为负）")
+    @TableField(value = "adjust_amount")
+    private BigDecimal adjustAmount;
+
+    @ApiModelProperty(value = "本期消费合计（=total_amount+adjust_amount）")
+    @TableField(value = "consume_amount")
+    private BigDecimal consumeAmount;
+
+    @ApiModelProperty(value = "期末余额")
+    @TableField(value = "period_end_balance")
+    private BigDecimal periodEndBalance;
+
+    @ApiModelProperty(value = "已开票金额")
+    @TableField(value = "invoice_amount")
+    private BigDecimal invoiceAmount;
+
+    @ApiModelProperty(value = "毛利=total_amount-total_line_cost（仅平台可见）")
+    @TableField(value = "gross_profit")
+    private BigDecimal grossProfit;
+
     @ApiModelProperty(value = "本期线路成本合计（元），用于毛利")
     @TableField(value = "total_line_cost")
     private BigDecimal totalLineCost;
@@ -94,6 +134,10 @@ public class WhBillingInvoice {
     @ApiModelProperty(value = "支付时间")
     @TableField(value = "paid_time")
     private Date paidTime;
+
+    @ApiModelProperty(value = "应付日期")
+    @TableField(value = "due_date")
+    private Date dueDate;
 
     @ApiModelProperty(value = "备注")
     @TableField(value = "remark")

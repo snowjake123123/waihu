@@ -152,6 +152,13 @@
             </div>
           </template>
         </el-table-column>
+        <el-table-column label="后处理" width="96" align="center">
+          <template #default="scope">
+            <el-tag :type="postcallTag(scope.row.postcallStatus)" size="small">
+              {{ postcallText(scope.row.postcallStatus) }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="跟进小结" width="130">
           <template #default="scope">
             <el-link v-if="scope.row.summaryCode" type="primary" :underline="false" @click.stop="showSummary(scope.row)">
@@ -304,6 +311,37 @@
                 </div>
               </div>
               <div v-else class="empty-line">{{ transcript.fullText || transcriptEmptyHint }}</div>
+            </section>
+
+            <section class="ai-card postcall-card">
+              <div class="card-head-line">
+                <span class="card-title-text">后处理流水线</span>
+                <el-tag size="mini" :type="postcallTag(postcall && postcall.postcallStatus)">
+                  {{ postcallText(postcall && postcall.postcallStatus) }}
+                </el-tag>
+                <div class="card-tools">
+                  <el-button size="mini" :loading="postcallLoading" @click="loadPostcall(detailData.id)">刷新</el-button>
+                </div>
+              </div>
+              <div v-if="postcall && postcall.stages && postcall.stages.length" class="pc-list">
+                <div v-for="s in postcall.stages" :key="s.taskId" class="pc-row">
+                  <span class="pc-stage">{{ stageText(s.stage) }}</span>
+                  <el-tag size="mini" :type="postcallTag(s.status)">{{ postcallText(s.status) }}</el-tag>
+                  <span class="pc-meta">
+                    {{ s.retryCount ? '重试 ' + s.retryCount + ' 次' : '首次执行' }}
+                    <template v-if="s.durationMs"> · {{ s.durationMs }}ms</template>
+                  </span>
+                  <span class="pc-actions">
+                    <el-button v-if="canRetryPostcall(s)" type="text" size="mini" @click="retryPostcall(s.stage)">重试</el-button>
+                    <el-button v-if="canSkipPostcall(s)" type="text" size="mini" @click="skipPostcall(s.stage)">跳过</el-button>
+                  </span>
+                  <div v-if="s.errorMsg" class="pc-error">{{ s.errorCode }}：{{ s.errorMsg }}</div>
+                </div>
+                <div class="pc-tip">CDR → ASR 转写 → 小结 → ERP 写回；失败按 1m / 5m / 15m / 1h / 6h 退避，可手动重试或跳过。</div>
+              </div>
+              <div v-else class="empty-line">
+                {{ postcallLoading ? '正在读取后处理状态…' : '本次通话未进入后处理流水线（未接通 / 时长过短 / 开关关闭）' }}
+              </div>
             </section>
           </div>
 
@@ -493,6 +531,7 @@ import {
   getWhSelectorUsersAPI
 } from '@/api/wh'
 import { getToken } from '@/utils/auth'
+import { getWhPostcallStatusAPI, retryWhPostcallAPI, skipWhPostcallAPI } from '@/api/wh/postcall'
 
 export default {
   name: 'WhCallRecord',
@@ -539,7 +578,9 @@ export default {
       retentionLoading: false,
       archiveVisible: false,
       archiveLoading: false,
-      archiveData: null
+      archiveData: null,
+      postcall: null,
+      postcallLoading: false
     }
   },
   computed: {
@@ -849,6 +890,7 @@ export default {
           this.loadRecording(res.data.id)
           this.loadTranscript(res.data.id)
           this.loadRetention(res.data.id)
+          this.loadPostcall(res.data.id)
         } else {
           this.$message.error(res.msg || '查询失败')
         }
@@ -1090,6 +1132,86 @@ export default {
     onDetailClosed() {
       this.stopTranscriptPolling()
       this.releaseAudio()
+      this.postcall = null
+    },
+    /**
+     * 后处理流水线：三阶段状态 + 时间线，列表中的状态列由后端聚合字段直出
+     */
+    loadPostcall(id) {
+      if (!id) return
+      this.postcallLoading = true
+      getWhPostcallStatusAPI(id).then(res => {
+        this.postcall = res && res.code === 200 ? res.data : null
+      }).catch(() => {
+        this.postcall = null
+      }).finally(() => {
+        this.postcallLoading = false
+      })
+    },
+    retryPostcall(stage) {
+      if (!this.detailData) return
+      retryWhPostcallAPI(this.detailData.id, stage).then(res => {
+        if (res.code === 200) {
+          this.$message.success('已重新入队，稍后自动执行')
+          this.loadPostcall(this.detailData.id)
+        } else {
+          this.$message.warning(res.msg || '重试失败')
+        }
+      })
+    },
+    skipPostcall(stage) {
+      if (!this.detailData) return
+      this.$prompt('请填写跳过原因（会写入操作审计）', '跳过后处理阶段', {
+        confirmButtonText: '确认跳过',
+        cancelButtonText: '取消',
+        inputPattern: /\S+/,
+        inputErrorMessage: '跳过原因不能为空'
+      }).then(({ value }) => {
+        skipWhPostcallAPI(this.detailData.id, stage, value).then(res => {
+          if (res.code === 200) {
+            this.$message.success('已跳过')
+            this.loadPostcall(this.detailData.id)
+          } else {
+            this.$message.warning(res.msg || '跳过失败')
+          }
+        })
+      }).catch(() => {})
+    },
+    canRetryPostcall(stage) {
+      return stage && ['FAILED', 'DEAD', 'SKIPPED'].indexOf(stage.status) >= 0
+    },
+    canSkipPostcall(stage) {
+      return stage && ['FAILED', 'DEAD', 'PENDING', 'RUNNING'].indexOf(stage.status) >= 0
+    },
+    postcallText(status) {
+      const map = {
+        NONE: '未处理',
+        PENDING: '排队中',
+        RUNNING: '处理中',
+        SUCCESS: '已完成',
+        PARTIAL: '部分成功',
+        FAILED: '失败',
+        SKIPPED: '已跳过',
+        DEAD: '已死信'
+      }
+      return map[status] || '未处理'
+    },
+    postcallTag(status) {
+      const map = {
+        SUCCESS: 'success',
+        PENDING: 'info',
+        RUNNING: 'warning',
+        PARTIAL: 'warning',
+        FAILED: 'danger',
+        DEAD: 'danger',
+        SKIPPED: 'info',
+        NONE: 'info'
+      }
+      return map[status] || 'info'
+    },
+    stageText(stage) {
+      const map = { ASR: '转写', SUMMARY: '小结', ERP_WRITEBACK: 'ERP 写回' }
+      return map[stage] || stage
     },
     loadTranscript(id) {
       this.transcript = {}
@@ -1541,6 +1663,15 @@ export default {
 .fu-operator { margin-left: auto; color: #667085; }
 .followup-empty { font-size: 12px; color: #667085; padding: 6px 0; }
 .followup-foot { margin-top: 8px; font-size: 12px; color: #667085; }
+
+/* 后处理流水线 */
+.pc-list { display: flex; flex-direction: column; gap: 8px; }
+.pc-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border: 1px solid #eaecf0; border-radius: 8px; background: #fafbfd; }
+.pc-stage { min-width: 68px; font-size: 12px; font-weight: 600; color: #1d2433; }
+.pc-meta { font-size: 12px; color: #667085; }
+.pc-actions { margin-left: auto; display: flex; gap: 4px; }
+.pc-error { flex-basis: 100%; font-size: 12px; color: #d92d20; line-height: 1.6; }
+.pc-tip { font-size: 12px; color: #667085; }
 
 .empty-line {
   padding: 18px 12px;

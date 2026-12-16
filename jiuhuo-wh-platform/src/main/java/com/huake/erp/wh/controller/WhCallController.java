@@ -27,6 +27,7 @@ import com.huake.erp.wh.entity.WhSeatState;
 import com.huake.erp.wh.entity.WhTranscript;
 import com.huake.erp.wh.platform.WhCallPlatform;
 import com.huake.erp.wh.service.WhSeatService;
+import com.huake.erp.wh.service.WhPostcallService;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import org.springframework.dao.DuplicateKeyException;
@@ -103,6 +104,9 @@ public class WhCallController {
 
     @Resource
     private WhRestrictedPhoneService whRestrictedPhoneService;
+
+    @Resource
+    private WhPostcallService whPostcallService;
 
     @PostMapping("/start")
     @ApiOperation("发起外呼（回拨式，先呼坐席再转呼客户）")
@@ -371,6 +375,12 @@ public class WhCallController {
             if (seat != null) {
                 whSeatService.systemState(seat.getId(), "ACW", record.getId(), record.getTaskId(), "通话结束");
             }
+        }
+        // 手动挂断同样进入后处理流水线（联调/模拟场景没有 CDR 回调）
+        try {
+            whPostcallService.enqueueForRecord(record, "CALLBACK", null);
+        } catch (Exception e) {
+            // 入队失败不影响挂断结果，可由补偿扫描兜底
         }
         return BaseResult.ofSuccess(record);
     }

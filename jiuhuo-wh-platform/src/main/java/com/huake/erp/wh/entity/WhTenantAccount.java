@@ -41,6 +41,18 @@ public class WhTenantAccount {
     @TableField(value = "balance")
     private BigDecimal balance;
 
+    @ApiModelProperty(value = "累计充值（含赠送）")
+    @TableField(value = "total_recharge")
+    private BigDecimal totalRecharge;
+
+    @ApiModelProperty(value = "累计消费（已出账+未出账）")
+    @TableField(value = "total_consumed")
+    private BigDecimal totalConsumed;
+
+    @ApiModelProperty(value = "未出账消费（当期已发生未出账）")
+    @TableField(value = "unbilled_amount")
+    private BigDecimal unbilledAmount;
+
     @ApiModelProperty(value = "信用额度（元），余额不足时允许透支")
     @TableField(value = "credit_limit")
     private BigDecimal creditLimit;
@@ -52,6 +64,10 @@ public class WhTenantAccount {
     @ApiModelProperty(value = "首次欠费时间")
     @TableField(value = "arrears_since")
     private Date arrearsSince;
+
+    @ApiModelProperty(value = "最近结算/出账时间")
+    @TableField(value = "last_settle_time")
+    private Date lastSettleTime;
 
     @ApiModelProperty(value = "状态：1正常 2欠费停用（仅限制新外呼，不影响进行中的通话）")
     @TableField(value = "status")

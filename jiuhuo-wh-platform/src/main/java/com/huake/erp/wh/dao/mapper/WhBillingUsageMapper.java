@@ -35,4 +35,27 @@ public interface WhBillingUsageMapper extends BaseMapper<WhBillingUsage> {
             + "GROUP BY line_id"
             + "</script>")
     List<Map<String, Object>> statByLine(@Param("lineIds") List<Long> lineIds, @Param("startDate") Date startDate);
+
+    /**
+     * 某租户账期客户费合计（账单勾稽用）。
+     */
+    @Select("SELECT COALESCE(SUM(amount), 0) FROM wh_billing_usage "
+            + "WHERE tenant_id = #{tenantId} AND period = #{period} AND delete_flag = 0")
+    java.math.BigDecimal sumAmountByPeriod(@Param("tenantId") Long tenantId, @Param("period") String period);
+
+    /**
+     * 某租户账期线路成本合计（毛利与对账用）。
+     */
+    @Select("SELECT COALESCE(SUM(line_cost), 0) FROM wh_billing_usage "
+            + "WHERE tenant_id = #{tenantId} AND period = #{period} AND delete_flag = 0")
+    java.math.BigDecimal sumLineCostByPeriod(@Param("tenantId") Long tenantId, @Param("period") String period);
+
+    /**
+     * 某租户账期迟到补单条数：费用发生在账期内，但落库时间晚于账期结束。
+     */
+    @Select("SELECT COUNT(*) FROM wh_billing_usage "
+            + "WHERE tenant_id = #{tenantId} AND period = #{period} AND delete_flag = 0 "
+            + "AND create_time > #{periodEnd}")
+    int countLateUsage(@Param("tenantId") Long tenantId, @Param("period") String period,
+                       @Param("periodEnd") Date periodEnd);
 }

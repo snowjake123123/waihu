@@ -24,6 +24,10 @@ public class WhTranscript extends BaseModel {
     private String fullText;
     private String speakerLabel;
     private String asrProvider;
+    /** 来源：MANUAL 手工导入 / AUTO_PIPELINE 后处理流水线 */
+    private String source;
+    /** 转写版本，重新识别自增，供小结判定输入是否变化 */
+    private Integer transcriptVersion;
     private String taskRef;
     private Integer retryCount;
     private String lastError;

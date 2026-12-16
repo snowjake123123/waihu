@@ -113,6 +113,10 @@ public class WhCallRecord extends BaseModel {
     @TableField(value = "recording_url")
     private String recordingUrl;
 
+    @ApiModelProperty(value = "录音是否已本地化（ASR 前置，1是）")
+    @TableField(value = "recording_local")
+    private Integer recordingLocal;
+
     @ApiModelProperty(value = "录音保存到期日")
     @TableField(value = "recording_expire")
     private Date recordingExpire;
@@ -156,6 +160,14 @@ public class WhCallRecord extends BaseModel {
     @ApiModelProperty(value = "跟进小结内容")
     @TableField(value = "summary_text")
     private String summaryText;
+
+    @ApiModelProperty(value = "后处理聚合状态：NONE/PENDING/RUNNING/PARTIAL/SUCCESS/FAILED/SKIPPED")
+    @TableField(value = "postcall_status")
+    private String postcallStatus;
+
+    @ApiModelProperty(value = "后处理状态更新时间")
+    @TableField(value = "postcall_update_time")
+    private Date postcallUpdateTime;
 
     @ApiModelProperty(value = "本通电话费用（元）")
     @TableField(value = "fee")

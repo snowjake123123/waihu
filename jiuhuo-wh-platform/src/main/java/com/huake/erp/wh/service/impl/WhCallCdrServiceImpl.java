@@ -13,9 +13,12 @@ import com.huake.erp.wh.entity.WhCallTaskCustomer;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
 import com.huake.erp.wh.service.WhCallCdrService;
+import com.huake.erp.wh.service.WhPostcallService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
@@ -75,6 +78,9 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
 
     @Resource
     private WhPlatformResolver whPlatformResolver;
+
+    @Resource
+    private WhPostcallService whPostcallService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -232,8 +238,39 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         }
         if (finalStatus) {
             syncTaskCustomer(record);
+            enqueuePostcallAfterCommit(record);
         }
         return result(record, false, "接收成功");
+    }
+
+    /**
+     * 后处理入队必须在 CDR 事务提交之后触发，避免「回调回滚但任务已派发」。
+     */
+    private void enqueuePostcallAfterCommit(WhCallRecord record) {
+        final Long tenantId = record.getTenantId();
+        final Long orgId = record.getCallerOrgId();
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            enqueuePostcall(record, tenantId, orgId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                enqueuePostcall(record, tenantId, orgId);
+            }
+        });
+    }
+
+    private void enqueuePostcall(WhCallRecord record, Long tenantId, Long orgId) {
+        WhPlatformResolver.bind(tenantId, orgId);
+        try {
+            whPostcallService.enqueueForRecord(record, "CALLBACK", null);
+        } catch (Exception e) {
+            // 后处理入队失败不影响回调结果，任务可由补偿扫描补入
+            log.warn("后处理入队失败，callRecordId={}：{}", record.getId(), e.getMessage());
+        } finally {
+            WhPlatformResolver.clear();
+        }
     }
 
     /**
