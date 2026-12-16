@@ -178,7 +178,7 @@ public class WhBillingService {
             whBillingUsageMapper.update(null, update);
         }
 
-        updatePhoneAuthMonthFee(record, created, previousAmount, amount);
+        updatePhoneAuthMonthFee(record, created, previousAmount, amount, tenantId);
         // 资金结算只处理正向金额；金额下调只回写用量，不做退款，避免把已核销余额打乱
         if (delta.compareTo(BigDecimal.ZERO) > 0) {
             try {
@@ -231,11 +231,11 @@ public class WhBillingService {
     }
 
     /**
-     * 同步授权表本月话费：新增用量加全额，补差只加差额；金额从 0 变为正数时补记通话次数
+     * 同步授权表本月话费：使用原子 SQL 累加，避免并发回调整行覆盖导致丢费。
      */
     private void updatePhoneAuthMonthFee(WhCallRecord record, boolean created,
-                                         BigDecimal previousAmount, BigDecimal amount) {
-        if (record.getCallerUserId() == null) {
+                                         BigDecimal previousAmount, BigDecimal amount, Long tenantId) {
+        if (record.getCallerUserId() == null || tenantId == null) {
             return;
         }
         BigDecimal delta = amount.subtract(previousAmount);
@@ -245,28 +245,10 @@ public class WhBillingService {
         if (!created && delta.compareTo(BigDecimal.ZERO) == 0) {
             return;
         }
-        boolean ignoredBefore = TenantIgnoreContext.isIgnored();
-        try {
-            TenantIgnoreContext.setIgnore(true);
-            LambdaQueryWrapper<WhPhoneAuth> authWrapper = new LambdaQueryWrapper<>();
-            authWrapper.eq(WhPhoneAuth::getUserId, record.getCallerUserId())
-                    .eq(WhPhoneAuth::getDeleteFlag, 0)
-                    .last("limit 1");
-            WhPhoneAuth auth = whPhoneAuthMapper.selectOne(authWrapper);
-            if (auth == null) {
-                return;
-            }
-            BigDecimal monthFee = nvl(auth.getMonthFee()).add(delta);
-            if (monthFee.compareTo(BigDecimal.ZERO) < 0) {
-                monthFee = BigDecimal.ZERO;
-            }
-            auth.setMonthFee(monthFee);
-            if (amount.compareTo(BigDecimal.ZERO) > 0 && previousAmount.compareTo(BigDecimal.ZERO) <= 0) {
-                auth.setMonthCallCount((auth.getMonthCallCount() == null ? 0 : auth.getMonthCallCount()) + 1);
-            }
-            whPhoneAuthMapper.updateById(auth);
-        } finally {
-            TenantIgnoreContext.setIgnore(ignoredBefore);
+        int countDelta = amount.compareTo(BigDecimal.ZERO) > 0 && previousAmount.compareTo(BigDecimal.ZERO) <= 0 ? 1 : 0;
+        int updated = whPhoneAuthMapper.addMonthUsage(tenantId, record.getCallerUserId(), delta, countDelta);
+        if (updated == 0) {
+            log.debug("授权表不存在或已删除，跳过月话费同步：tenantId={} userId={}", tenantId, record.getCallerUserId());
         }
     }
 
@@ -287,29 +269,17 @@ public class WhBillingService {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
-        WhTenantAccount account = findOrCreateAccount(tenantId);
+        // 行锁 + 原子增量：同一租户的并发结算串行执行，且余额/欠费只做加减，不整行覆盖
+        WhTenantAccount account = lockOrCreateAccount(tenantId);
         if (account == null) {
             return;
         }
         BigDecimal balance = nvl(account.getBalance());
         BigDecimal fromBalance = balance.min(amount);
         BigDecimal shortfall = amount.subtract(fromBalance);
-
-        account.setBalance(balance.subtract(fromBalance));
-        BigDecimal arrears = nvl(account.getArrearsAmount());
+        whTenantAccountMapper.applySettlement(account.getId(), fromBalance, shortfall);
 
         if (shortfall.compareTo(BigDecimal.ZERO) > 0) {
-            arrears = arrears.add(shortfall);
-            account.setArrearsAmount(arrears);
-            if (account.getArrearsSince() == null) {
-                account.setArrearsSince(new Date());
-            }
-            // 超出可透支额度才限制新外呼；额度内视为正常透支
-            BigDecimal credit = nvl(account.getCreditLimit());
-            if (credit.compareTo(BigDecimal.ZERO) > 0 && arrears.compareTo(credit) > 0) {
-                account.setStatus(2);
-            }
-
             WhArrears item = new WhArrears();
             item.setTenantId(tenantId);
             item.setTenantName(account.getTenantName());
@@ -328,9 +298,34 @@ public class WhBillingService {
             item.setDeleteFlag(0);
             whArrearsMapper.insert(item);
         }
+    }
 
-        account.setUpdateTime(new Date());
-        whTenantAccountMapper.updateById(account);
+    /**
+     * 加锁读取账户；不存在时创建，创建冲突则重新加锁读取
+     */
+    private WhTenantAccount lockOrCreateAccount(Long tenantId) {
+        if (tenantId == null || tenantId <= 0) {
+            return null;
+        }
+        WhTenantAccount account = whTenantAccountMapper.selectByTenantForUpdate(tenantId);
+        if (account != null) {
+            return account;
+        }
+        WhTenantAccount created = new WhTenantAccount();
+        created.setTenantId(tenantId);
+        created.setBalance(BigDecimal.ZERO);
+        created.setCreditLimit(BigDecimal.ZERO);
+        created.setArrearsAmount(BigDecimal.ZERO);
+        created.setStatus(1);
+        created.setCreateTime(new Date());
+        created.setDeleteFlag(0);
+        try {
+            whTenantAccountMapper.insert(created);
+            return created;
+        } catch (DuplicateKeyException e) {
+            // 并发首单结算同时建账户，唯一键保证只有一条，重新加锁读取即可
+            return whTenantAccountMapper.selectByTenantForUpdate(tenantId);
+        }
     }
 
     /**

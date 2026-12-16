@@ -22,19 +22,29 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 计费结算回归测试：仅接通计费、按最终时长补差、并发冲突保留已有费用
+ * 计费结算回归测试：仅接通计费、按最终时长补差、并发累加不丢费
  *
  * @author mcf
  */
@@ -92,41 +102,50 @@ class WhBillingServiceTest {
     @Test
     @DisplayName("先 NO_ANSWER 后 CONNECTED 60s：在原用量上补差，不再返回 0")
     void connectedAfterNoAnswerRecomputesFee() {
-        WhBillingUsage exist = usage(0.00, 0, 0);
+        WhBillingUsage exist = usage(2002L, 0.00, 0, 0);
         when(whBillingUsageMapper.selectOne(any())).thenReturn(exist);
-        WhPhoneAuth auth = auth(new BigDecimal("0.00"), 0);
-        when(whPhoneAuthMapper.selectOne(any())).thenReturn(auth);
-        when(whTenantAccountMapper.selectOne(any())).thenReturn(account(new BigDecimal("10.00")));
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("10.00")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any())).thenReturn(1);
 
         BigDecimal fee = whBillingService.settle(record(2002L, "NO_ANSWER"), "CONNECTED", 60, 88L, 0L);
 
         assertEquals(new BigDecimal("0.15"), fee);
-        assertEquals(new BigDecimal("0.15"), auth.getMonthFee());
-        assertEquals(1, auth.getMonthCallCount());
+        ArgumentCaptor<BigDecimal> feeCaptor = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(whPhoneAuthMapper).addMonthUsage(eq(88L), eq(5L), feeCaptor.capture(), eq(1));
+        assertEquals(new BigDecimal("0.15"), feeCaptor.getValue());
         verify(whBillingUsageMapper).update(any(), any());
         verify(whBillingUsageMapper, never()).insert(any(WhBillingUsage.class));
+        // 余额充足，不产生欠费
+        ArgumentCaptor<BigDecimal> arrearsCaptor = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(whTenantAccountMapper).applySettlement(eq(900L), eq(new BigDecimal("0.15")), arrearsCaptor.capture());
+        assertEquals(0, arrearsCaptor.getValue().compareTo(BigDecimal.ZERO));
     }
 
     @Test
     @DisplayName("时长从 60s 变为 999999s：金额按最终时长重算，与时长保持一致")
     void longerDurationRecomputesFee() {
-        when(whBillingUsageMapper.selectOne(any())).thenReturn(usage(0.15, 1, 60));
-        WhPhoneAuth auth = auth(new BigDecimal("0.15"), 1);
-        when(whPhoneAuthMapper.selectOne(any())).thenReturn(auth);
-        when(whTenantAccountMapper.selectOne(any())).thenReturn(account(new BigDecimal("10.00")));
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(usage(2003L, 0.15, 1, 60));
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("10.00")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any())).thenReturn(1);
 
         BigDecimal fee = whBillingService.settle(record(2003L, "CONNECTED"), "CONNECTED", 999999, 88L, 0L);
 
         // ceil(999999 / 60) = 16667 分钟 × 0.15
         assertEquals(new BigDecimal("2500.05"), fee);
-        assertEquals(new BigDecimal("2500.05"), auth.getMonthFee());
-        assertEquals(1, auth.getMonthCallCount());
+        ArgumentCaptor<BigDecimal> feeCaptor = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(whPhoneAuthMapper).addMonthUsage(eq(88L), eq(5L), feeCaptor.capture(), eq(0));
+        assertEquals(new BigDecimal("2499.90"), feeCaptor.getValue());
+        ArgumentCaptor<BigDecimal> arrearsCaptor = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(whTenantAccountMapper).applySettlement(eq(900L), eq(new BigDecimal("10.00")), arrearsCaptor.capture());
+        assertEquals(new BigDecimal("2489.90"), arrearsCaptor.getValue());
     }
 
     @Test
     @DisplayName("用量唯一键冲突时保留已有费用，不覆盖成 0")
     void duplicateUsageKeepsExistingFee() {
-        WhBillingUsage exist = usage(0.15, 1, 60);
+        WhBillingUsage exist = usage(2004L, 0.15, 1, 60);
         when(whBillingUsageMapper.selectOne(any())).thenReturn(null, exist);
         when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenThrow(new DuplicateKeyException("uk_usage_record"));
 
@@ -135,6 +154,73 @@ class WhBillingServiceTest {
         assertEquals(new BigDecimal("0.15"), fee);
         verify(whBillingUsageMapper, never()).update(any(), any());
         verifyNoInteractions(whPhoneAuthMapper);
+        verifyNoInteractions(whTenantAccountMapper);
+    }
+
+    @Test
+    @DisplayName("同一坐席 6 通并发回调：月话费与欠费按原子增量累计，不丢 0.60")
+    void concurrentCallbacksAccumulateAtomically() throws Exception {
+        int calls = 6;
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+
+        AtomicReference<BigDecimal> monthFee = new AtomicReference<>(BigDecimal.ZERO);
+        AtomicInteger callCount = new AtomicInteger(0);
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenAnswer(invocation -> {
+            BigDecimal delta = invocation.getArgument(2);
+            int countDelta = invocation.getArgument(3);
+            monthFee.updateAndGet(current -> current.add(delta));
+            callCount.addAndGet(countDelta);
+            return 1;
+        });
+
+        AtomicReference<BigDecimal> balance = new AtomicReference<>(BigDecimal.ZERO);
+        AtomicReference<BigDecimal> arrears = new AtomicReference<>(BigDecimal.ZERO);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenAnswer(invocation -> {
+            WhTenantAccount current = account(balance.get());
+            current.setArrearsAmount(arrears.get());
+            return current;
+        });
+        when(whTenantAccountMapper.applySettlement(any(), any(), any())).thenAnswer(invocation -> {
+            BigDecimal paid = invocation.getArgument(1);
+            BigDecimal arrearsDelta = invocation.getArgument(2);
+            balance.updateAndGet(current -> current.subtract(paid).max(BigDecimal.ZERO));
+            arrears.updateAndGet(current -> current.add(arrearsDelta));
+            return 1;
+        });
+
+        ExecutorService pool = Executors.newFixedThreadPool(calls);
+        CountDownLatch ready = new CountDownLatch(calls);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(calls);
+        List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
+        for (int i = 0; i < calls; i++) {
+            long callId = 3001L + i;
+            pool.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    whBillingService.settle(record(callId, "CONNECTED"), "CONNECTED", 60, 88L, 0L);
+                } catch (Throwable e) {
+                    errors.add(e);
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        start.countDown();
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        pool.shutdownNow();
+
+        assertTrue(errors.isEmpty(), "并发结算出现异常：" + errors);
+        assertEquals(new BigDecimal("0.90"), monthFee.get());
+        assertEquals(6, callCount.get());
+        // 余额为 0：6 通各欠 0.15，欠费必须累计 0.90
+        assertEquals(new BigDecimal("0.90"), arrears.get());
+        assertEquals(0, balance.get().compareTo(BigDecimal.ZERO));
+        verify(whPhoneAuthMapper, never()).updateById(any(WhPhoneAuth.class));
+        verify(whTenantAccountMapper, never()).updateById(any(WhTenantAccount.class));
     }
 
     private WhCallRecord record(Long id, String status) {
@@ -151,11 +237,11 @@ class WhBillingServiceTest {
         return record;
     }
 
-    private WhBillingUsage usage(double amount, int minutes, int duration) {
+    private WhBillingUsage usage(Long callRecordId, double amount, int minutes, int duration) {
         WhBillingUsage usage = new WhBillingUsage();
         usage.setId(900L);
         usage.setTenantId(88L);
-        usage.setCallRecordId(2002L);
+        usage.setCallRecordId(callRecordId);
         usage.setAmount(new BigDecimal(String.valueOf(amount)));
         usage.setBillableMinutes(minutes);
         usage.setDurationSec(duration);
@@ -164,17 +250,9 @@ class WhBillingServiceTest {
         return usage;
     }
 
-    private WhPhoneAuth auth(BigDecimal monthFee, int callCount) {
-        WhPhoneAuth auth = new WhPhoneAuth();
-        auth.setUserId(5L);
-        auth.setMonthFee(monthFee);
-        auth.setMonthCallCount(callCount);
-        auth.setDeleteFlag(0);
-        return auth;
-    }
-
     private WhTenantAccount account(BigDecimal balance) {
         WhTenantAccount account = new WhTenantAccount();
+        account.setId(900L);
         account.setTenantId(88L);
         account.setBalance(balance);
         account.setCreditLimit(BigDecimal.ZERO);
