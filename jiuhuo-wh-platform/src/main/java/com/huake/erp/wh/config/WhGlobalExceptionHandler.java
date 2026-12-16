@@ -55,6 +55,15 @@ public class WhGlobalExceptionHandler {
     }
 
     /**
+     * 带业务码的业务异常（如线路不存在 404、坐席状态冲突 4803）
+     */
+    @ExceptionHandler(com.huake.erp.wh.support.WhBizException.class)
+    public BaseResult<Void> handleBizCode(com.huake.erp.wh.support.WhBizException e) {
+        log.warn("业务校验失败: code={} msg={}", e.getCode(), e.getMessage());
+        return BaseResult.ofFail(e.getCode(), e.getMessage());
+    }
+
+    /**
      * 业务异常：抛出 IllegalArgument/IllegalState 的提示直接透出
      */
     @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})

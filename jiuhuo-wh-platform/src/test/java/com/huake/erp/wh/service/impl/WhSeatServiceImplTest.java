@@ -1,6 +1,7 @@
 package com.huake.erp.wh.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.huake.erp.common.tools.util.SecurityUtil;
 import com.huake.erp.model.base.response.BaseResult;
@@ -18,12 +19,14 @@ import com.huake.erp.wh.entity.WhSeatSkill;
 import com.huake.erp.wh.entity.WhSeatSkillRel;
 import com.huake.erp.wh.entity.WhSeatState;
 import com.huake.erp.wh.platform.WhPlatformResolver;
+import com.huake.erp.wh.support.WhBizException;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -37,11 +40,13 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -217,6 +222,51 @@ class WhSeatServiceImplTest {
         assertEquals(4801, result.getCode());
         verify(whSeatSkillRelMapper, never()).update(any(), any());
         verify(whSeatMapper, never()).selectById(anyLong());
+    }
+
+    @Test
+    @DisplayName("状态机：小休中流转到振铃属于非法流转，必须抛 4803 不能静默")
+    void breakToRingingThrowsBizCode() {
+        when(whSeatMapper.selectById(1001L)).thenReturn(seat());
+        when(whSeatStateMapper.selectOne(any())).thenReturn(state("BREAK"));
+
+        WhBizException ex = assertThrows(WhBizException.class,
+                () -> service.systemState(1001L, "RINGING", 9001L, null, "发起外呼"));
+
+        assertEquals(4803, ex.getCode());
+        verify(whSeatStateMapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("状态机：振铃占并发、话后释放并发，concurrency_used 与状态同步")
+    void systemStateTracksConcurrency() {
+        when(whSeatMapper.selectById(1001L)).thenReturn(seat());
+        when(whSeatStateMapper.selectOne(any())).thenReturn(state("IDLE"));
+        when(whSeatStateMapper.update(any(), any())).thenReturn(1);
+        when(whSeatMapper.update(any(), any())).thenReturn(1);
+        when(whSeatStateLogMapper.insert(any(com.huake.erp.wh.entity.WhSeatStateLog.class))).thenReturn(1);
+
+        service.systemState(1001L, "RINGING", 9001L, null, "发起外呼");
+
+        ArgumentCaptor<UpdateWrapper> ringCaptor = ArgumentCaptor.forClass(UpdateWrapper.class);
+        verify(whSeatStateMapper, atLeastOnce()).update(any(), ringCaptor.capture());
+        UpdateWrapper ringUpdate = ringCaptor.getAllValues().get(ringCaptor.getAllValues().size() - 1);
+        assertTrue(ringUpdate.getSqlSet().contains("concurrency_used"),
+                ringUpdate.getSqlSet());
+        assertTrue(ringUpdate.getParamNameValuePairs().containsValue(1),
+                String.valueOf(ringUpdate.getParamNameValuePairs()));
+
+        WhSeatState talking = state("TALKING");
+        talking.setConcurrencyUsed(1);
+        when(whSeatStateMapper.selectOne(any())).thenReturn(talking);
+        service.systemState(1001L, "ACW", 9001L, null, "通话结束");
+
+        ArgumentCaptor<UpdateWrapper> acwCaptor = ArgumentCaptor.forClass(UpdateWrapper.class);
+        verify(whSeatStateMapper, atLeastOnce()).update(any(), acwCaptor.capture());
+        UpdateWrapper acwUpdate = acwCaptor.getAllValues().get(acwCaptor.getAllValues().size() - 1);
+        assertTrue(acwUpdate.getSqlSet().contains("concurrency_used"), acwUpdate.getSqlSet());
+        assertTrue(acwUpdate.getParamNameValuePairs().containsValue(0),
+                String.valueOf(acwUpdate.getParamNameValuePairs()));
     }
 
     private Map<String, Object> skillGroup(Long skillGroupId, boolean primary) {

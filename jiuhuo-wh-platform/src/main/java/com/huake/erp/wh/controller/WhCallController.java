@@ -58,6 +58,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/wh/call")
 @Api(tags = "外呼-呼叫控制")
+@lombok.extern.slf4j.Slf4j
 public class WhCallController {
 
     private static final String STATUS_DIALING = "DIALING";
@@ -142,9 +143,18 @@ public class WhCallController {
                 return BaseResult.ofFail(4600, "当前坐席已停用，请联系管理员启用后再拨号");
             }
             WhSeatState seatState = whSeatService.getState(seat.getId());
+            String workState = seatState == null ? null : seatState.getState();
+            // 小休表示主动不参与接单，禁止发起外呼；必须先切回上线
+            if ("BREAK".equals(workState)) {
+                return BaseResult.ofFail(4803, "小休中禁止发起外呼，请先切换为上线");
+            }
             boolean enforceOnline = "true".equalsIgnoreCase(configValue("seat.enforce.online", "false"));
-            if (enforceOnline && (seatState == null || "OFFLINE".equals(seatState.getState()))) {
+            if (enforceOnline && (seatState == null || "OFFLINE".equals(workState))) {
                 return BaseResult.ofFail(4600, "坐席未上线，请先在工作台切换为「空闲」后再拨号");
+            }
+            // 未强制上线时拨号自动上线，保证 OFFLINE→IDLE→RINGING 的状态流转合法
+            if (seatState == null || "OFFLINE".equals(workState)) {
+                whSeatService.systemState(seat.getId(), "IDLE", null, null, "拨号自动上线");
             }
             int maxConcurrent = seat.getMaxConcurrent() == null || seat.getMaxConcurrent() <= 0
                     ? 1 : seat.getMaxConcurrent();
@@ -406,7 +416,12 @@ public class WhCallController {
             }
             WhSeat seat = whSeatService.findByUserId(record.getCallerUserId());
             if (seat != null) {
-                whSeatService.systemState(seat.getId(), "ACW", record.getId(), record.getTaskId(), "通话结束");
+                try {
+                    whSeatService.systemState(seat.getId(), "ACW", record.getId(), record.getTaskId(), "通话结束");
+                } catch (RuntimeException e) {
+                    // 挂断本身已成功：坐席状态异常只记录告警，由心跳/扫描任务兜底纠正
+                    log.warn("挂断后同步坐席状态失败，seatId={}：{}", seat.getId(), e.getMessage());
+                }
             }
         }
         // 手动挂断同样进入后处理流水线（联调/模拟场景没有 CDR 回调）

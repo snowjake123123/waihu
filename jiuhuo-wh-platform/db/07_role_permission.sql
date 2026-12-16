@@ -23,5 +23,13 @@ CREATE TABLE IF NOT EXISTS `wh_role_permission` (
   KEY `idx_perm_key` (`perm_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='外呼平台-角色菜单与按钮权限';
 
--- 角色数据范围：存量库执行一次（若字段已存在会报 Duplicate column，可忽略）
-ALTER TABLE `wh_role_access` ADD COLUMN `data_scope` varchar(16) DEFAULT NULL COMMENT '角色数据范围：ALL 全部 / ORG 本组织 / SELF 仅自己';
+-- 角色数据范围：可重复执行（字段已存在时跳过，不再报 Duplicate column）
+SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'wh_role_access'
+             AND COLUMN_NAME = 'data_scope');
+SET @s := IF(@c = 0,
+    'ALTER TABLE `wh_role_access` ADD COLUMN `data_scope` varchar(16) DEFAULT NULL COMMENT ''角色数据范围：ALL 全部 / DEPT 本组织 / SELF 仅自己''',
+    'DO 0');
+PREPARE st FROM @s;
+EXECUTE st;
+DEALLOCATE PREPARE st;

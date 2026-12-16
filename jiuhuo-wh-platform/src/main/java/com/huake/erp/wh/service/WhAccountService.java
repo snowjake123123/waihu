@@ -600,9 +600,10 @@ public class WhAccountService {
         flow.setOrgId(orgId == null ? 0L : orgId);
         flow.setFlowType(flowType);
         flow.setDirection(direction);
-        flow.setAmount(scale2(amount));
-        flow.setBalanceBefore(scale2(before));
-        flow.setBalanceAfter(scale2(after));
+        // 流水金额与账户余额保持同一精度（4 位），否则 0.075 被记成 0.08，账实不平
+        flow.setAmount(scale4(amount));
+        flow.setBalanceBefore(scale4(before));
+        flow.setBalanceAfter(scale4(after));
         flow.setBizType(bizType);
         flow.setBizId(bizId);
         flow.setBizNo(bizNo);
@@ -669,6 +670,13 @@ public class WhAccountService {
 
     private BigDecimal scale2(BigDecimal value) {
         return nvl(value).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 资金类落库精度：与账户余额、计费金额一致保留 4 位，避免账实差
+     */
+    private BigDecimal scale4(BigDecimal value) {
+        return nvl(value).setScale(4, RoundingMode.HALF_UP);
     }
 
     private BigDecimal nvl(BigDecimal value) {

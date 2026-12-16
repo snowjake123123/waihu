@@ -11,6 +11,9 @@ import com.huake.erp.wh.dao.mapper.WhConfigMapper;
 import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
 import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
 import com.huake.erp.wh.entity.WhCallRecord;
+import com.huake.erp.wh.entity.WhPhoneAuth;
+import com.huake.erp.wh.entity.WhSeat;
+import com.huake.erp.wh.entity.WhSeatState;
 import com.huake.erp.wh.platform.WhPlatformFactory;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
@@ -35,6 +38,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -123,6 +127,30 @@ class WhCallControllerEndTest {
     @AfterEach
     void tearDown() {
         SecurityUtil.clear();
+    }
+
+    @Test
+    @DisplayName("Q2：小休中发起外呼必须拒绝 4803，且不触发状态流转")
+    void dialRejectedWhenSeatOnBreak() {
+        WhPhoneAuth auth = new WhPhoneAuth();
+        auth.setDisplayPhone("13800000001");
+        auth.setAuthStatus(1);
+        when(whPhoneAuthMapper.selectOne(any())).thenReturn(auth);
+        WhSeat seat = new WhSeat();
+        seat.setId(1001L);
+        seat.setStatus("ENABLED");
+        seat.setMaxConcurrent(1);
+        when(whSeatService.findByUserId(7L)).thenReturn(seat);
+        WhSeatState state = new WhSeatState();
+        state.setState("BREAK");
+        state.setConcurrencyUsed(0);
+        when(whSeatService.getState(1001L)).thenReturn(state);
+
+        BaseResult<Map<String, Object>> result = whCallController.start(new HashMap<>());
+
+        assertFalse(result.isSuccess());
+        assertEquals(4803, result.getCode());
+        verify(whSeatService, never()).systemState(anyLong(), anyString(), any(), any(), anyString());
     }
 
     private WhCallRecord record(long id, String status, int durationSec) {
