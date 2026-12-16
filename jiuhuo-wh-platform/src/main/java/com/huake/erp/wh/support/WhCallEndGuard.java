@@ -1,5 +1,6 @@
 package com.huake.erp.wh.support;
 
+import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.Set;
@@ -56,6 +57,65 @@ public final class WhCallEndGuard {
             throw new IllegalArgumentException("非法通话状态：" + raw);
         }
         return status;
+    }
+
+    /**
+     * 解析客户端上报的接通时刻
+     *
+     * <p>支持毫秒时间戳、秒时间戳、{@code yyyy-MM-dd HH:mm:ss}（可带毫秒）与 ISO-8601（T 分隔、Z 结尾）。
+     * 解析结果夹在 {@code [callTime, now]} 区间内：早于发起时间按发起时间算，晚于当前时间按当前时间算，
+     * 保证客户端无法用接通时间把时长做大。</p>
+     *
+     * @param raw      客户端上报值，可为空
+     * @param callTime 通话发起时间
+     * @param now      服务端当前时间
+     * @return 归一后的接通时间；未上报/格式非法返回 null
+     */
+    public static Date parseAnswerTime(Object raw, Date callTime, Date now) {
+        if (raw == null) {
+            return null;
+        }
+        String text = raw.toString().trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        Date parsed = parseTimestamp(text);
+        if (parsed == null) {
+            return null;
+        }
+        if (callTime != null && parsed.before(callTime)) {
+            parsed = callTime;
+        }
+        if (now != null && parsed.after(now)) {
+            parsed = now;
+        }
+        return parsed;
+    }
+
+    private static Date parseTimestamp(String text) {
+        try {
+            long value = Long.parseLong(text);
+            // 10 位按秒、13 位按毫秒，避免把秒级时间戳当成 1970 年
+            return value < 100_000_000_000L ? new Date(value * 1000L) : new Date(value);
+        } catch (NumberFormatException ignored) {
+            // 继续按日期字符串解析
+        }
+        String normalized = text.replace('T', ' ').replace("Z", "").trim();
+        int dot = normalized.indexOf('.');
+        if (dot > 0) {
+            normalized = normalized.substring(0, dot);
+        }
+        String[] patterns = {"yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm:ss"};
+        for (String pattern : patterns) {
+            SimpleDateFormat format = new SimpleDateFormat(pattern);
+            format.setLenient(false);
+            try {
+                return format.parse(normalized);
+            } catch (Exception ignored) {
+                // 尝试下一个格式
+            }
+        }
+        return null;
     }
 
     /**

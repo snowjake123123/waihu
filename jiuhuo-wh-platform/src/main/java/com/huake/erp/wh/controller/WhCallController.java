@@ -344,11 +344,19 @@ public class WhCallController {
         }
         Date endTime = new Date();
         String finalStatus = WhCallEndGuard.mergeStatus(record.getStatus(), requestedStatus);
-        // 首次确认接通时补记接通时间：有平台接通信号的取 callTime 作为计时基准，之后挂断只按服务端时间计时
-        if (WhCallEndGuard.CONNECTED.equals(finalStatus) && record.getAnswerTime() == null) {
-            record.setAnswerTime(record.getCallTime() == null ? endTime : record.getCallTime());
+        // 接通时间只取「接通时刻」：优先沿用已记录的接通时间，其次用坐席端上报的接通时间（夹在发起时间与当前时间之间）；
+        // 都没有时以服务端首次确认接通的时刻为准。绝不把 call_time 抄成 answer_time，否则振铃时长会被计费。
+        Date answerTime = record.getAnswerTime();
+        if (answerTime == null && WhCallEndGuard.CONNECTED.equals(finalStatus)) {
+            answerTime = WhCallEndGuard.parseAnswerTime(
+                    params.get("answerTime") == null ? params.get("answer_time") : params.get("answerTime"),
+                    record.getCallTime(), endTime);
+            if (answerTime == null) {
+                answerTime = endTime;
+            }
+            record.setAnswerTime(answerTime);
         }
-        int serverDuration = WhCallEndGuard.computeDurationSec(record.getCallTime(), record.getAnswerTime(), endTime);
+        int serverDuration = WhCallEndGuard.computeDurationSec(record.getCallTime(), answerTime, endTime);
         int existingDuration = record.getDurationSec() == null ? 0 : record.getDurationSec();
         int finalDuration = Math.max(existingDuration, serverDuration);
         record.setDurationSec(finalDuration);

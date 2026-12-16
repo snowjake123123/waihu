@@ -446,6 +446,8 @@ export default {
       contextTimer: null,
       previewTimer: null,
       callSeconds: 0,
+      // 首次进入通话中的客户端时刻（毫秒），挂断时作为接通时间上报
+      answeredAt: null,
       lastPickedPhone: '',
       endLoading: false
     }
@@ -521,6 +523,12 @@ export default {
     }
   },
   watch: {
+    // 首次进入通话中时记录接通时刻：挂断时上报给服务端作为 answer_time，振铃时长不计费
+    callPhase(phase) {
+      if (phase === 'talking' && !this.answeredAt) {
+        this.answeredAt = Date.now()
+      }
+    },
     // 号码被手动改写后，原联系人/档案已不对应，清空避免带着别人的信息拨出去
     'dialForm.calleePhone'(val) {
       if (!this.dialForm.targetId || !this.lastPickedPhone) return
@@ -958,6 +966,7 @@ export default {
       this.clearPreviewTimer()
       this.context = {}
       this.callSeconds = 0
+      this.answeredAt = null
       this.currentCall = {
         id: null,
         callNo: '',
@@ -1032,9 +1041,10 @@ export default {
         return
       }
       this.endLoading = true
-      // 时长由服务端按通话发起/接通时间计算，客户端只上报状态，避免被前端计时器改写
+      // 时长由服务端按通话发起/接通时间计算，客户端只上报状态与「接通时刻」，避免被前端计时器改写
       endCallAPI(this.currentCall.id, {
         status: 'CONNECTED',
+        answerTime: this.answeredAt,
         recordingUrl: 'https://demo-recording.local/' + this.currentCall.callNo + '.mp3'
       }).then(res => {
         if (res.code === 200) {
@@ -1043,6 +1053,7 @@ export default {
           this.clearTimer()
           this.currentCall = null
           this.context = {}
+          this.answeredAt = null
           this.dialForm.calleePhone = ''
           this.loadStats()
           this.loadPendingList()

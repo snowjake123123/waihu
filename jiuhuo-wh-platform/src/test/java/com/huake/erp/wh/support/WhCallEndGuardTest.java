@@ -68,6 +68,32 @@ class WhCallEndGuardTest {
     }
 
     @Test
+    @DisplayName("接通时间解析：毫秒/秒时间戳与日期串，早于发起时间按发起时间算")
+    void parsesAnswerTime() {
+        long now = System.currentTimeMillis();
+        Date callTime = new Date(now - 120_000);
+        long answerMillis = now - 30_000;
+
+        assertEquals(answerMillis, WhCallEndGuard.parseAnswerTime(answerMillis, callTime, new Date(now)).getTime());
+        // 10 位秒级时间戳
+        assertEquals(answerMillis / 1000 * 1000,
+                WhCallEndGuard.parseAnswerTime(answerMillis / 1000, callTime, new Date(now)).getTime());
+        // 日期串
+        java.text.SimpleDateFormat format = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+        String text = format.format(new Date(answerMillis));
+        assertEquals(format.format(new Date(answerMillis)),
+                format.format(WhCallEndGuard.parseAnswerTime(text, callTime, new Date(now))));
+        // 早于发起时间：夹到发起时间，时长不会被放大
+        assertEquals(callTime.getTime(),
+                WhCallEndGuard.parseAnswerTime(now - 600_000, callTime, new Date(now)).getTime());
+        // 晚于当前时间：夹到当前时间
+        assertEquals(now, WhCallEndGuard.parseAnswerTime(now + 600_000, callTime, new Date(now)).getTime());
+        // 未上报/非法格式：返回 null，由调用方决定基准
+        assertNull(WhCallEndGuard.parseAnswerTime(null, callTime, new Date(now)));
+        assertNull(WhCallEndGuard.parseAnswerTime("not-a-time", callTime, new Date(now)));
+    }
+
+    @Test
     @DisplayName("已结束的通话按幂等处理")
     void detectsFinished() {
         assertTrue(WhCallEndGuard.finished("CONNECTED", new Date()));

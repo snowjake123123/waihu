@@ -177,7 +177,6 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         }
 
         String targetStatus = mergeStatus(currentStatus, incomingStatus);
-        int targetDuration = Math.max(currentDuration, incomingDuration);
         boolean finalStatus = isFinal(targetStatus);
         Date now = new Date();
         boolean hasRecording = recordingUrl != null || hasText(record.getRecordingUrl());
@@ -185,6 +184,23 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         Date recordingExpire = record.getRecordingExpire();
         if (recordingUrl != null || (hasRecording && recordingExpire == null)) {
             recordingExpire = plusMonths(now, retentionMonths(record));
+        }
+
+        // 接通时间：CDR 的 duration 是「接通后通话时长」，没有接通时间时反推回写，
+        // 让 answer_time 始终是接通时刻而不是发起时刻，振铃部分不再进入计时。
+        Date answerTime = record.getAnswerTime();
+        boolean durationEstimated = answerTime == null && currentDuration > 0;
+        if (answerTime == null && STATUS_CONNECTED.equals(targetStatus) && incomingDuration > 0) {
+            Date derived = new Date((endTime == null ? now.getTime() : endTime.getTime()) - incomingDuration * 1000L);
+            if (record.getCallTime() != null && derived.before(record.getCallTime())) {
+                derived = record.getCallTime();
+            }
+            answerTime = derived;
+        }
+        int targetDuration = Math.max(currentDuration, incomingDuration);
+        // 没有接通信号时算出的时长含振铃，属于估算值；CDR 权威时长直接替换，避免振铃被计费
+        if (durationEstimated && incomingDuration > 0) {
+            targetDuration = incomingDuration;
         }
 
         // 只有接通才计费；金额按最终时长重算，同一条用量按差额补记，保证状态/时长/金额一致
@@ -212,6 +228,9 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         if (endTime != null) {
             update.set("call_end_time", endTime);
         }
+        if (record.getAnswerTime() == null && answerTime != null) {
+            update.set("answer_time", answerTime);
+        }
         if (recordingUrl != null) {
             update.set("recording_url", recordingUrl);
         }
@@ -226,6 +245,9 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
         record.setDurationSec(targetDuration);
         record.setFee(fee);
         record.setCallEndTime(endTime);
+        if (record.getAnswerTime() == null && answerTime != null) {
+            record.setAnswerTime(answerTime);
+        }
         if (recordingUrl != null) {
             record.setRecordingUrl(recordingUrl);
         }

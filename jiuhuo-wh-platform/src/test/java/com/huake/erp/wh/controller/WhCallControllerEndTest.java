@@ -140,7 +140,7 @@ class WhCallControllerEndTest {
     }
 
     @Test
-    @DisplayName("客户端上报 9999 秒被忽略，按服务端时间计算")
+    @DisplayName("客户端上报 9999 秒被忽略，按服务端时间从接通时刻计算")
     void ignoresClientDuration() {
         WhCallRecord record = record(1L, "DIALING", 0);
         when(whCallRecordMapper.selectById(1L)).thenReturn(record);
@@ -149,16 +149,59 @@ class WhCallControllerEndTest {
         body.put("durationSec", 9999);
         body.put("duration", 9999);
         body.put("status", "connected");
+        // 坐席端上报接通时刻：发起后 60 秒接通，挂断距接通约 30 秒
+        body.put("answerTime", System.currentTimeMillis() - 30_000L);
 
         BaseResult<WhCallRecord> result = whCallController.end(1L, body);
 
         assertEquals(200, result.getCode());
         assertEquals("CONNECTED", result.getData().getStatus());
         int serverDuration = result.getData().getDurationSec();
-        assertTrue(serverDuration >= 85 && serverDuration <= 95, "服务端计时约 90 秒，实际 " + serverDuration);
+        assertTrue(serverDuration >= 28 && serverDuration <= 32, "从接通起算约 30 秒，实际 " + serverDuration);
         assertNotNull(result.getData().getAnswerTime());
         verify(whBillingService).settle(any(), eq("CONNECTED"), eq(serverDuration), eq(88L), any());
         verify(whCallRecordMapper).updateById(any(WhCallRecord.class));
+    }
+
+    @Test
+    @DisplayName("无接通信号时 answer_time 取服务端接通时刻，绝不写成 call_time，振铃不计费")
+    void answerTimeIsConnectMomentNotCallTime() {
+        WhCallRecord record = record(5L, "DIALING", 0);
+        when(whCallRecordMapper.selectById(5L)).thenReturn(record);
+
+        Map<String, Object> body = new HashMap<>(2);
+        body.put("status", "CONNECTED");
+
+        long before = System.currentTimeMillis();
+        BaseResult<WhCallRecord> result = whCallController.end(5L, body);
+        long after = System.currentTimeMillis();
+
+        assertEquals(200, result.getCode());
+        Date answerTime = result.getData().getAnswerTime();
+        assertNotNull(answerTime);
+        assertTrue(answerTime.getTime() >= before && answerTime.getTime() <= after,
+                "answer_time 应为首个接通信号到达时刻");
+        assertTrue(answerTime.after(result.getData().getCallTime()), "answer_time 不能等于发起时间");
+        assertEquals(0, result.getData().getDurationSec(), "没有接通时长可计，振铃不计费");
+        verify(whBillingService).settle(any(), eq("CONNECTED"), eq(0), eq(88L), any());
+    }
+
+    @Test
+    @DisplayName("客户端上报的接通时间早于发起时间时夹到发起时间，时长不被放大")
+    void answerTimeBeforeCallIsClamped() {
+        WhCallRecord record = record(6L, "DIALING", 0);
+        when(whCallRecordMapper.selectById(6L)).thenReturn(record);
+
+        Map<String, Object> body = new HashMap<>(2);
+        body.put("status", "CONNECTED");
+        body.put("answer_time", record.getCallTime().getTime() - 60_000L);
+
+        BaseResult<WhCallRecord> result = whCallController.end(6L, body);
+
+        assertEquals(200, result.getCode());
+        assertEquals(record.getCallTime(), result.getData().getAnswerTime());
+        int serverDuration = result.getData().getDurationSec();
+        assertTrue(serverDuration >= 85 && serverDuration <= 95, "按发起时间起算约 90 秒，实际 " + serverDuration);
     }
 
     @Test
