@@ -2,6 +2,16 @@ import request from '@/utils/request'
 
 const PREFIX = '/wh'
 
+// ==================== 登录态（一次性 code 换发同源会话） ====================
+/** 用 ERP 入口带过来的一次性 code 换发 HttpOnly 会话，响应体不含令牌 */
+export function exchangeWhEntryAPI(data) {
+  return request({ url: PREFIX + '/auth/exchange', method: 'post', data, silent: true })
+}
+/** 退出登录：服务端销毁会话并清 Cookie */
+export function logoutWhAPI() {
+  return request({ url: PREFIX + '/auth/logout', method: 'post', silent: true })
+}
+
 // ==================== 电话授权 ====================
 export function getWhPhoneAuthPageAPI(data) {
   return request({ url: PREFIX + '/auth/page', method: 'post', data })

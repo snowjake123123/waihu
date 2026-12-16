@@ -20,6 +20,8 @@ import com.huake.erp.wh.entity.WhPlatformApp;
 import com.huake.erp.wh.platform.WhPlatformFactory;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhPhoneAuthService;
+import com.huake.erp.wh.service.WhAccountService;
+import com.huake.erp.wh.service.WhBillService;
 import com.huake.erp.wh.vo.req.WhPhoneAuthPageReqVo;
 import com.huake.erp.wh.vo.req.WhPhoneAuthSaveReqVo;
 import com.huake.erp.wh.vo.resp.WhPhoneAuthPageRespVo;
@@ -79,6 +81,12 @@ public class WhTenantConsoleController {
     @Resource
     private WhPlatformResolver whPlatformResolver;
 
+    @Resource
+    private WhAccountService whAccountService;
+
+    @Resource
+    private WhBillService whBillService;
+
     /**
      * 企业概览：坐席使用、本月通话、本月话费、账单待付
      */
@@ -129,6 +137,8 @@ public class WhTenantConsoleController {
         }
         result.put("unpaidInvoiceCount", unpaid.size());
         result.put("unpaidAmount", unpaidAmount);
+        // 账户余额卡：余额 / 可用 / 欠费 / 未出账 / 预测期末
+        result.put("account", whAccountService.accountOverview(tenantId));
         return BaseResult.ofSuccess(result);
     }
 
@@ -271,24 +281,14 @@ public class WhTenantConsoleController {
 
     /**
      * 账单（本租户）
+     *
+     * <p>返回企业端 DTO：不包含线路成本与毛利字段，从 DTO 层隔离成本泄露面。</p>
      */
     @PostMapping("/invoice/page")
     @ApiOperation("本租户账单")
-    public BaseResult<Page<WhBillingInvoice>> invoicePage(@RequestBody Map<String, Object> params) {
+    public BaseResult<Map<String, Object>> invoicePage(@RequestBody(required = false) Map<String, Object> params) {
         Long tenantId = currentTenantId();
-        long pageNum = toLong(params.get("pageNum"), 1);
-        long pageSize = toLong(params.get("pageSize"), 10);
-        Page<WhBillingInvoice> page = new Page<>(pageNum, pageSize);
-        LambdaQueryWrapper<WhBillingInvoice> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(WhBillingInvoice::getDeleteFlag, 0).eq(WhBillingInvoice::getTenantId, tenantId);
-        if (params.get("status") != null && !String.valueOf(params.get("status")).isEmpty()) {
-            wrapper.eq(WhBillingInvoice::getStatus, String.valueOf(params.get("status")));
-        }
-        if (params.get("period") != null && !String.valueOf(params.get("period")).isEmpty()) {
-            wrapper.eq(WhBillingInvoice::getPeriod, String.valueOf(params.get("period")));
-        }
-        wrapper.orderByDesc(WhBillingInvoice::getId);
-        return BaseResult.ofSuccess(whBillingInvoiceMapper.selectPage(page, wrapper));
+        return BaseResult.ofSuccess(whBillService.tenantPage(tenantId, params));
     }
 
     /**

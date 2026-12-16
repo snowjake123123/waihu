@@ -25,6 +25,7 @@ import com.huake.erp.wh.entity.WhTenantAccount;
 import com.huake.erp.wh.platform.WhPlatformFactory;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
+import com.huake.erp.wh.service.WhBillService;
 import com.huake.erp.wh.support.WhErpSelectorClient;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
@@ -83,6 +84,9 @@ public class WhPlatformConsoleController {
 
     @Resource
     private WhBillingService whBillingService;
+
+    @Resource
+    private WhBillService whBillService;
 
     @Resource
     private WhPlatformResolver whPlatformResolver;
@@ -797,8 +801,8 @@ public class WhPlatformConsoleController {
     }
 
     @PostMapping("/invoice/generate")
-    @ApiOperation("生成/重算账单")
-    public BaseResult<WhBillingInvoice> invoiceGenerate(@RequestBody Map<String, Object> params) {
+    @ApiOperation("生成/重算账单（含勾稽校验，dryRun 只试算）")
+    public BaseResult<Map<String, Object>> invoiceGenerate(@RequestBody Map<String, Object> params) {
         Long tenantId = hasText(params.get("tenantId")) ? toLong(params.get("tenantId")) : whPlatformResolver.currentTenantId();
         if (tenantId == null) {
             return BaseResult.ofFail(4600, "请选择租户");
@@ -809,10 +813,11 @@ public class WhPlatformConsoleController {
         if (!period.matches("\\d{4}-\\d{2}")) {
             return BaseResult.ofFail(4600, "账期格式应为 yyyy-MM");
         }
+        boolean dryRun = params.get("dryRun") != null && Boolean.parseBoolean(params.get("dryRun").toString());
         try {
-            WhBillingInvoice invoice = whBillingService.generateInvoice(tenantId, orgId, period, str(params.get("orgName")));
-            return BaseResult.ofSuccess(invoice);
-        } catch (IllegalStateException e) {
+            return BaseResult.ofSuccess(whBillService.generate(tenantId, orgId, period, dryRun,
+                    str(params.get("orgName")), null, null));
+        } catch (IllegalStateException | IllegalArgumentException e) {
             return BaseResult.ofFail(4600, e.getMessage());
         }
     }

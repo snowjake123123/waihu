@@ -1,6 +1,7 @@
 package com.huake.erp.wh.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.huake.erp.common.tools.util.SecurityUtil;
 import com.huake.erp.model.base.response.BaseResult;
@@ -8,10 +9,16 @@ import com.huake.erp.security.model.SecurityUserInfo;
 import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
 import com.huake.erp.wh.dao.mapper.WhCallTaskMapper;
 import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
+import com.huake.erp.wh.dao.mapper.WhTaskDispatchLogMapper;
+import com.huake.erp.wh.dao.mapper.WhTaskProgressSnapshotMapper;
 import com.huake.erp.wh.entity.WhCallTask;
 import com.huake.erp.wh.entity.WhCallTaskCustomer;
 import com.huake.erp.wh.entity.WhPhoneAuth;
+import com.huake.erp.wh.entity.WhTaskDispatchLog;
+import com.huake.erp.wh.entity.WhTaskProgressSnapshot;
 import com.huake.erp.wh.service.WhCallTaskService;
+import com.huake.erp.wh.service.support.WhDataScopeHelper;
+import com.huake.erp.wh.service.support.WhTaskProgressSupport;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -22,6 +29,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +47,12 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
     private WhCallTaskCustomerMapper whCallTaskCustomerMapper;
     @Resource
     private WhPhoneAuthMapper whPhoneAuthMapper;
+    @Resource
+    private WhTaskDispatchLogMapper whTaskDispatchLogMapper;
+    @Resource
+    private WhTaskProgressSnapshotMapper whTaskProgressSnapshotMapper;
+    @Resource
+    private WhTaskProgressSupport whTaskProgressSupport;
 
     /**
      * 校验归属坐席是否已开通外呼授权
@@ -150,16 +164,42 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
         task.setTotalCount(customerList.size());
         task.setCalledCount(0);
         task.setConnectedCount(0);
+        // 执行期字段默认值：存量行为不变（手工分配、不自动重试）
+        if (!StringUtils.hasText(task.getAssignMode())) {
+            task.setAssignMode("MANUAL");
+        }
+        if (task.getRetryMax() == null) {
+            task.setRetryMax(0);
+        }
+        if (task.getRetryIntervalSec() == null) {
+            task.setRetryIntervalSec(1800);
+        }
+        if (task.getRetryOnlyUnreached() == null) {
+            task.setRetryOnlyUnreached(1);
+        }
+        task.setPendingCount(customerList.size());
+        task.setUnreachedCount(0);
+        task.setRetryPendingCount(0);
+        task.setNextDispatchTime(new Date());
+        task.setVersion(0);
         task.setCreateTime(new Date());
         String seatErr = checkSeatAuthorized(task.getOwnerUserId());
         if (seatErr != null) {
             return BaseResult.ofFail(4603, seatErr);
         }
         whCallTaskMapper.insert(task);
+        Date now = new Date();
         for (WhCallTaskCustomer c : customerList) {
             c.setTaskId(task.getId());
             c.setDialStatus("PENDING");
-            c.setCreateTime(new Date());
+            // 保持原有「任务归属坐席」语义：手工模式下名单默认派给归属坐席
+            if (c.getAssignUserId() == null) {
+                c.setAssignUserId(task.getOwnerUserId());
+                c.setAssignUserName(task.getOwnerUserName());
+                c.setAssignTime(now);
+            }
+            c.setAttemptCount(0);
+            c.setCreateTime(now);
             whCallTaskCustomerMapper.insert(c);
         }
         return BaseResult.ofSuccess(task);
@@ -192,6 +232,12 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
         patch.setRemark(task.getRemark());
         patch.setRemoveRestricted(task.getRemoveRestricted());
         patch.setDedupeByPhone(task.getDedupeByPhone());
+        patch.setAssignMode(task.getAssignMode());
+        patch.setAssignStrategy(task.getAssignStrategy());
+        patch.setSkillGroupId(task.getSkillGroupId());
+        patch.setRetryMax(task.getRetryMax());
+        patch.setRetryIntervalSec(task.getRetryIntervalSec());
+        patch.setRetryOnlyUnreached(task.getRetryOnlyUnreached());
         patch.setUpdateTime(new Date());
         if (customers != null) {
             if (customers.isEmpty()) {
@@ -221,6 +267,12 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
                 for (WhCallTaskCustomer c : customers) {
                     c.setTaskId(task.getId());
                     c.setDialStatus("PENDING");
+                    c.setAssignUserId(patch.getOwnerUserId() != null
+                            ? patch.getOwnerUserId() : existing.getOwnerUserId());
+                    c.setAssignUserName(patch.getOwnerUserName() != null
+                            ? patch.getOwnerUserName() : existing.getOwnerUserName());
+                    c.setAssignTime(new Date());
+                    c.setAttemptCount(0);
                     c.setCreateTime(new Date());
                     c.setDeleteFlag(0);
                     whCallTaskCustomerMapper.insert(c);
@@ -228,6 +280,9 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
                 patch.setTotalCount(customers.size());
                 patch.setCalledCount(0);
                 patch.setConnectedCount(0);
+                patch.setPendingCount(customers.size());
+                patch.setUnreachedCount(0);
+                patch.setRetryPendingCount(0);
             }
         }
         whCallTaskMapper.updateById(patch);
@@ -261,19 +316,136 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public BaseResult<Integer> close(Long id) {
-        WhCallTask task = new WhCallTask();
-        task.setId(id);
+        WhCallTask task = requireTask(id);
+        if (task == null) {
+            return BaseResult.ofFail(4701, "任务不存在或已删除");
+        }
+        if ("CLOSED".equals(task.getStatus())) {
+            return BaseResult.ofSuccess(1);
+        }
         task.setStatus("CLOSED");
-        return BaseResult.ofSuccess(whCallTaskMapper.updateById(task));
+        task.setUpdateTime(new Date());
+        whCallTaskMapper.updateById(task);
+        writeLog(task.getId(), null, "CLOSE", null, "CLOSED", null, null, "关闭任务", "MANUAL");
+        return BaseResult.ofSuccess(1);
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public BaseResult<Integer> reopen(Long id) {
-        WhCallTask task = new WhCallTask();
-        task.setId(id);
+        WhCallTask task = requireTask(id);
+        if (task == null) {
+            return BaseResult.ofFail(4701, "任务不存在或已删除");
+        }
+        if (!"CLOSED".equals(task.getStatus())) {
+            return BaseResult.ofFail(4702, "仅已关闭任务可以重新打开");
+        }
         task.setStatus("PENDING");
-        return BaseResult.ofSuccess(whCallTaskMapper.updateById(task));
+        task.setPausedTime(null);
+        task.setPauseReason(null);
+        task.setNextDispatchTime(new Date());
+        task.setUpdateTime(new Date());
+        whCallTaskMapper.updateById(task);
+        writeLog(task.getId(), null, "REOPEN", "CLOSED", "PENDING", null, null, "重新打开任务", "MANUAL");
+        return BaseResult.ofSuccess(1);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BaseResult<Map<String, Object>> pause(Long id, String reason) {
+        WhCallTask task = requireTask(id);
+        if (task == null) {
+            return BaseResult.ofFail(4701, "任务不存在或已删除");
+        }
+        if (!canManage(task)) {
+            return BaseResult.ofFail(4703, "无权操作该任务");
+        }
+        if ("PAUSED".equals(task.getStatus())) {
+            return BaseResult.ofSuccess(whTaskProgressSupport.progress(task));
+        }
+        if (!"PENDING".equals(task.getStatus()) && !"DIALING".equals(task.getStatus())) {
+            return BaseResult.ofFail(4702, "当前任务状态不允许暂停");
+        }
+        Date now = new Date();
+        String fromStatus = task.getStatus();
+        UpdateWrapper<WhCallTask> wrapper = new UpdateWrapper<>();
+        wrapper.eq("id", id)
+                .eq("status", fromStatus)
+                .set("status", "PAUSED")
+                .set("paused_time", now)
+                .set("pause_reason", reason)
+                .set("next_dispatch_time", null)
+                .setSql("version = version + 1");
+        int updated = whCallTaskMapper.update(null, wrapper);
+        if (updated == 0) {
+            return BaseResult.ofFail(4704, "任务状态已变化，请刷新后重试");
+        }
+        task.setStatus("PAUSED");
+        task.setPausedTime(now);
+        task.setPauseReason(reason);
+        writeLog(id, null, "PAUSE", fromStatus, "PAUSED", null, null, reason, "MANUAL");
+        return BaseResult.ofSuccess(whTaskProgressSupport.progress(task));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BaseResult<Map<String, Object>> resume(Long id) {
+        WhCallTask task = requireTask(id);
+        if (task == null) {
+            return BaseResult.ofFail(4701, "任务不存在或已删除");
+        }
+        if (!canManage(task)) {
+            return BaseResult.ofFail(4703, "无权操作该任务");
+        }
+        if (!"PAUSED".equals(task.getStatus())) {
+            return BaseResult.ofFail(4702, "仅已暂停任务可以继续");
+        }
+        Date now = new Date();
+        UpdateWrapper<WhCallTask> wrapper = new UpdateWrapper<>();
+        wrapper.eq("id", id)
+                .eq("status", "PAUSED")
+                .set("status", "PENDING")
+                .set("next_dispatch_time", now)
+                .setSql("version = version + 1");
+        int updated = whCallTaskMapper.update(null, wrapper);
+        if (updated == 0) {
+            return BaseResult.ofFail(4704, "任务状态已变化，请刷新后重试");
+        }
+        task.setStatus("PENDING");
+        task.setNextDispatchTime(now);
+        writeLog(id, null, "RESUME", "PAUSED", "PENDING", null, null, "继续任务", "MANUAL");
+        return BaseResult.ofSuccess(whTaskProgressSupport.progress(task));
+    }
+
+    @Override
+    public BaseResult<Map<String, Object>> progress(Long id) {
+        WhCallTask task = requireTask(id);
+        if (task == null) {
+            return BaseResult.ofFail(4701, "任务不存在或已删除");
+        }
+        return BaseResult.ofSuccess(whTaskProgressSupport.progress(task));
+    }
+
+    @Override
+    public BaseResult<Map<String, Object>> progressBatch(List<Long> taskIds) {
+        List<Long> ids = taskIds == null ? new ArrayList<>() : taskIds;
+        Map<Long, Map<String, Object>> data = whTaskProgressSupport.batchProgress(ids);
+        Map<String, Object> result = new LinkedHashMap<>();
+        data.forEach((key, value) -> result.put(String.valueOf(key), value));
+        return BaseResult.ofSuccess(result);
+    }
+
+    @Override
+    public BaseResult<List<WhTaskProgressSnapshot>> progressTrend(Long id, Integer limit) {
+        int size = limit == null || limit <= 0 ? 24 : Math.min(limit, 500);
+        LambdaQueryWrapper<WhTaskProgressSnapshot> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(WhTaskProgressSnapshot::getTaskId, id)
+                .eq(WhTaskProgressSnapshot::getDeleteFlag, 0)
+                .orderByDesc(WhTaskProgressSnapshot::getSnapTime)
+                .last("limit " + size);
+        return BaseResult.ofSuccess(whTaskProgressSnapshotMapper.selectList(wrapper));
     }
 
     @Override
@@ -282,5 +454,58 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
         task.setId(id);
         task.setDeleteFlag(1);
         return BaseResult.ofSuccess(whCallTaskMapper.updateById(task));
+    }
+
+    /**
+     * 读取未删除任务；不存在返回 null
+     */
+    private WhCallTask requireTask(Long id) {
+        if (id == null) {
+            return null;
+        }
+        WhCallTask task = whCallTaskMapper.selectById(id);
+        if (task == null || (task.getDeleteFlag() != null && task.getDeleteFlag() == 1)) {
+            return null;
+        }
+        return task;
+    }
+
+    /**
+     * 任务操作权限：仅本人任务可操作，全量/部门数据范围放宽；无登录上下文（定时任务/内部调用）放行
+     */
+    private boolean canManage(WhCallTask task) {
+        SecurityUserInfo user = currentUser();
+        if (user == null) {
+            return true;
+        }
+        if (!"SELF".equals(WhDataScopeHelper.currentScope())) {
+            return true;
+        }
+        return user.getUserId() != null && user.getUserId().equals(task.getOwnerUserId());
+    }
+
+    /**
+     * 写任务流转日志
+     */
+    private void writeLog(Long taskId, Long customerId, String action, String fromStatus, String toStatus,
+                          Long userId, String userName, String reason, String source) {
+        SecurityUserInfo user = currentUser();
+        WhTaskDispatchLog log = new WhTaskDispatchLog();
+        log.setTaskId(taskId);
+        log.setCustomerId(customerId);
+        log.setAction(action);
+        log.setFromStatus(fromStatus);
+        log.setToStatus(toStatus);
+        log.setUserId(userId);
+        log.setUserName(userName);
+        log.setReason(reason);
+        log.setSource(source);
+        log.setOperatorId(user == null ? null : user.getUserId());
+        log.setCreateTime(new Date());
+        log.setDeleteFlag(0);
+        if (user != null) {
+            log.setTenantId(user.getTenantId());
+        }
+        whTaskDispatchLogMapper.insert(log);
     }
 }

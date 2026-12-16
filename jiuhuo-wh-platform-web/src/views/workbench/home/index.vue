@@ -161,11 +161,7 @@
                 <div class="dial-pair">
                   <el-form-item label="档案归属">
                     <el-select v-model="dialForm.targetType" @change="handleTargetTypeChange">
-                      <el-option label="客户" value="CUSTOMER" />
-                      <el-option label="供货商" value="SUPPLIER" />
-                      <el-option label="承运商" value="CARRIER" />
-                      <el-option label="服务商" value="DEALINGS" />
-                      <el-option label="单位同事" value="OTHER" />
+                      <el-option v-for="t in targetTypeOptions" :key="t.value" :label="t.label" :value="t.value" />
                     </el-select>
                   </el-form-item>
                   <el-form-item label="关联档案" class="archive-item">
@@ -408,6 +404,7 @@ import {
   getWhArchiveByPhoneAPI
 } from '@/api/wh'
 import { getMyLinesAPI, selectMyLineAPI } from '@/api/wh/line'
+import { TARGET_TYPE_OPTIONS, normalizeTargetType, targetTypeLabel as targetLabel } from '@/utils/wh-target-type'
 import ContactPicker from './components/ContactPicker.vue'
 
 export default {
@@ -415,6 +412,7 @@ export default {
   components: { ContactPicker },
   data() {
     return {
+      targetTypeOptions: TARGET_TYPE_OPTIONS,
       stats: { todayCalls: 0, connectedCount: 0, avgDuration: '00:00', pendingCount: 0 },
       authInfo: { displayPhone: '', promptText: '', canCall: null },
       authLoaded: false,
@@ -496,15 +494,7 @@ export default {
       return phone.slice(-4, -2) || '呼'
     },
     targetTypeText() {
-      const map = {
-        CUSTOMER: '客户',
-        SUPPLIER: '供货商',
-        CARRIER: '承运商',
-        DEALINGS: '服务商',
-        LOGISTICS: '承运商',
-        OTHER: '单位同事'
-      }
-      return map[(this.currentCall && this.currentCall.targetType) || ''] || ''
+      return targetLabel((this.currentCall && this.currentCall.targetType) || '')
     },
     phoneCandidates() {
       return (this.phoneMatch && this.phoneMatch.candidates) || []
@@ -703,8 +693,7 @@ export default {
     },
     applyMatchedArchive(item, silent) {
       if (!item) return
-      const typeMap = { CUSTOMER: 'CUSTOMER', SUPPLIER: 'SUPPLIER', CARRIER: 'CARRIER' }
-      this.dialForm.targetType = typeMap[item.archiveType] || 'CUSTOMER'
+      this.dialForm.targetType = normalizeTargetType(item.archiveType)
       this.dialForm.targetId = String(item.id)
       this.dialForm.targetCompany = item.name || ''
       if (item.contactName) {
@@ -731,8 +720,7 @@ export default {
       return !!item && String(this.dialForm.targetId) === String(item.id)
     },
     archiveTypeText(type) {
-      const map = { CUSTOMER: '客户', SUPPLIER: '供货商', CARRIER: '承运商', LOGISTICS: '承运商', DEALINGS: '服务商', OTHER: '单位同事' }
-      return map[type] || '档案'
+      return targetLabel(type) || '档案'
     },
     formatDuration(sec) {
       const total = Number(sec) || 0
@@ -1044,14 +1032,14 @@ export default {
         return
       }
       this.endLoading = true
-      const duration = this.callSeconds > 0 ? this.callSeconds : 1
+      // 时长由服务端按通话发起/接通时间计算，客户端只上报状态，避免被前端计时器改写
       endCallAPI(this.currentCall.id, {
-        durationSec: duration,
         status: 'CONNECTED',
         recordingUrl: 'https://demo-recording.local/' + this.currentCall.callNo + '.mp3'
       }).then(res => {
         if (res.code === 200) {
-          this.$message.success(`通话已结束，时长 ${duration} 秒，费用 ¥${Number(res.data.fee || 0).toFixed(2)}`)
+          const serverDuration = (res.data && res.data.durationSec) || 0
+          this.$message.success(`通话已结束，时长 ${serverDuration} 秒，费用 ¥${Number((res.data && res.data.fee) || 0).toFixed(2)}`)
           this.clearTimer()
           this.currentCall = null
           this.context = {}

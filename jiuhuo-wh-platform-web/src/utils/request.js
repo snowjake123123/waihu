@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
-import { getToken, removeToken } from './auth'
+import { clearSession } from './auth'
+import { clearPerms } from './perm'
 
 /** 统一响应状态码 */
 const SUCCESS_CODE = 200
@@ -8,19 +9,18 @@ const SUCCESS_CODE = 200
 const UNAUTHORIZED_CODE = 401
 
 const service = axios.create({
-  baseURL: '/api',
+  baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
   timeout: 60000,
+  // 登录态由同源 HttpOnly Cookie 承载，跨域部署时也需要带凭证
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json;charset=utf-8' }
 })
 
 /**
- * 请求拦截：携带 ERP 令牌
+ * 请求拦截：只补语言头
+ * 令牌不再放在 Authorization 里（浏览器端不保存令牌），鉴权交给同源会话 Cookie
  */
 service.interceptors.request.use(config => {
-  const token = getToken()
-  if (token) {
-    config.headers['Authorization'] = 'Bearer ' + token
-  }
   config.headers['X-Language'] = 'zh_CN'
   return config
 }, error => Promise.reject(error))
@@ -38,7 +38,8 @@ service.interceptors.response.use(response => {
     return body
   }
   if (body.code === UNAUTHORIZED_CODE) {
-    removeToken()
+    clearSession()
+    clearPerms()
     ElMessage.error('登录状态已失效，请从 ERP 顶栏的「久火云呼」入口重新进入')
     return Promise.reject(new Error('登录状态已失效'))
   }

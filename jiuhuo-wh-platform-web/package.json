@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --port 8083",
     "build": "vite build",
-    "preview": "vite preview --port 8083"
+    "preview": "vite preview --port 8083",
+    "test": "node --experimental-default-type=module --test \"tests/*.test.mjs\""
   },
   "dependencies": {
     "@element-plus/icons-vue": "1.1.4",

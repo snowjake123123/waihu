@@ -88,7 +88,14 @@ const OPS_MENUS = [
       { path: '/platform/account', title: '云账号与线路', icon: Cloudy, permKey: 'menu.platform.account' },
       { path: '/platform/line', title: '线路管理', icon: Connection, permKey: 'menu.platform.line' },
       { path: '/platform/app', title: '应用与坐席分配', icon: Grid, permKey: 'menu.platform.app' },
+      { path: '/platform/seat', title: '坐席总览', icon: UserFilled, permKey: 'menu.platform.seat' },
       { path: '/platform/auth', title: '跨租户授权', icon: Iphone, permKey: 'menu.platform.auth' }
+    ]
+  },
+  {
+    title: '自动化与运维',
+    items: [
+      { path: '/platform/postcall', title: '后处理队列', icon: List, permKey: 'menu.platform.postcall' }
     ]
   },
   {
@@ -96,6 +103,7 @@ const OPS_MENUS = [
     items: [
       { path: '/platform/rule', title: '计费规则', icon: PriceTag, permKey: 'menu.platform.rule' },
       { path: '/platform/usage', title: '用量与对账', icon: List, permKey: 'menu.platform.usage' },
+      { path: '/platform/recharge', title: '充值管理', icon: Wallet, permKey: 'menu.platform.recharge' },
       { path: '/platform/invoice', title: '账单', icon: Wallet, permKey: 'menu.platform.invoice' }
     ]
   },

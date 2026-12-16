@@ -184,6 +184,10 @@ public class WhTenantLineHandler implements TenantLineHandler {
             "wh_billing_rule",
             "wh_billing_usage",
             "wh_billing_invoice",
+            "wh_recharge",
+            "wh_account_flow",
+            "wh_invoice_apply",
+            "wh_reconcile_result",
             // 电话授权：平台运营方需要跨租户、按组织给坐席授权，租户条件由业务代码显式传入
             // （WhPhoneAuthServiceImpl 默认回落当前登录租户，避免未指定时串租户）
             "wh_phone_auth",

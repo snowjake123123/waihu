@@ -7,6 +7,7 @@ import com.huake.erp.model.base.response.BaseResult;
 import com.huake.erp.wh.entity.WhCallTask;
 import com.huake.erp.wh.entity.WhCallTaskCustomer;
 import com.huake.erp.wh.service.WhCallTaskService;
+import com.huake.erp.wh.service.WhTaskDispatchService;
 import com.huake.erp.wh.service.WhTaskImportService;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
@@ -47,6 +48,90 @@ public class WhCallTaskController {
 
     @Resource
     private WhTaskImportService whTaskImportService;
+
+    @Resource
+    private WhTaskDispatchService whTaskDispatchService;
+
+    @PostMapping("/pause/{id}")
+    @ApiOperation("暂停任务")
+    public BaseResult<Map<String, Object>> pause(@PathVariable Long id,
+                                                 @RequestBody(required = false) Map<String, Object> body) {
+        String reason = body == null || body.get("reason") == null ? null : body.get("reason").toString();
+        return whCallTaskService.pause(id, reason);
+    }
+
+    @PostMapping("/resume/{id}")
+    @ApiOperation("继续任务")
+    public BaseResult<Map<String, Object>> resume(@PathVariable Long id) {
+        return whCallTaskService.resume(id);
+    }
+
+    @PostMapping("/assign")
+    @ApiOperation("批量分配名单")
+    public BaseResult<Map<String, Object>> assign(@RequestBody Map<String, Object> body) {
+        return whTaskDispatchService.assign(body);
+    }
+
+    @PostMapping("/assign/preview")
+    @ApiOperation("预览分配结果")
+    public BaseResult<Map<String, Object>> assignPreview(@RequestBody Map<String, Object> body) {
+        return whTaskDispatchService.preview(body);
+    }
+
+    @PostMapping("/pick")
+    @ApiOperation("坐席领取下一条名单")
+    public BaseResult<Map<String, Object>> pick(@RequestBody(required = false) Map<String, Object> body) {
+        return whTaskDispatchService.pick(body);
+    }
+
+    @PostMapping("/{id}/assign/reset")
+    @ApiOperation("回收未拨打名单")
+    public BaseResult<Integer> resetAssign(@PathVariable Long id) {
+        return whTaskDispatchService.resetAssign(id);
+    }
+
+    @PostMapping("/{id}/retry")
+    @ApiOperation("手动重试")
+    public BaseResult<Map<String, Object>> retry(@PathVariable Long id,
+                                                 @RequestBody(required = false) Map<String, Object> body) {
+        return whTaskDispatchService.retry(id, body);
+    }
+
+    @PostMapping("/{id}/retry/policy")
+    @ApiOperation("修改重试策略")
+    public BaseResult<WhCallTask> retryPolicy(@PathVariable Long id,
+                                              @RequestBody Map<String, Object> body) {
+        return whTaskDispatchService.updateRetryPolicy(id, body);
+    }
+
+    @GetMapping("/{id}/progress")
+    @ApiOperation("任务实时进度")
+    public BaseResult<Map<String, Object>> progress(@PathVariable Long id) {
+        return whCallTaskService.progress(id);
+    }
+
+    @PostMapping("/progress/batch")
+    @ApiOperation("任务批量进度")
+    public BaseResult<Map<String, Object>> progressBatch(@RequestBody Map<String, Object> body) {
+        Object raw = body == null ? null : body.get("taskIds");
+        List<Long> taskIds = new java.util.ArrayList<>();
+        if (raw instanceof List) {
+            for (Object item : (List<?>) raw) {
+                if (item != null) {
+                    taskIds.add(Long.parseLong(item.toString()));
+                }
+            }
+        }
+        return whCallTaskService.progressBatch(taskIds);
+    }
+
+    @GetMapping("/{id}/progress/trend")
+    @ApiOperation("任务进度趋势")
+    public BaseResult<List<com.huake.erp.wh.entity.WhTaskProgressSnapshot>> progressTrend(
+            @PathVariable Long id,
+            @RequestParam(value = "limit", required = false) Integer limit) {
+        return whCallTaskService.progressTrend(id, limit);
+    }
 
     @PostMapping("/page")
     @ApiOperation("外呼任务分页列表")

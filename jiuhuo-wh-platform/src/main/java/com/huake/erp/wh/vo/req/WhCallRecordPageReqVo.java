@@ -35,7 +35,7 @@ public class WhCallRecordPageReqVo {
     @ApiModelProperty(value = "被叫号码/联系人关键字")
     private String keyword;
 
-    @ApiModelProperty(value = "档案归属：CUSTOMER/SUPPLIER/LOGISTICS/OTHER")
+    @ApiModelProperty(value = "档案归属：CUSTOMER/SUPPLIER/LOGISTICS/OTHER（历史 CARRIER/DEALINGS 读取兼容）")
     private String targetType;
 
     @ApiModelProperty(value = "通话开始时间")

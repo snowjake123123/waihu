@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import javax.annotation.Resource;
+import javax.servlet.http.Cookie;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,9 @@ public class WhAuthInterceptor implements HandlerInterceptor {
     @Resource
     private WhTokenUserResolver tokenUserResolver;
 
+    @Resource
+    private WhAuthSessionService whAuthSessionService;
+
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
@@ -61,19 +65,36 @@ public class WhAuthInterceptor implements HandlerInterceptor {
     }
 
     /**
-     * 从请求头中取出令牌，兼容带与不带 Bearer 前缀两种写法
+     * 解析令牌：优先 Authorization / token 头（CLI、开放接口），其次 HttpOnly 会话 Cookie。
+     * 浏览器端不再把 ERP 令牌写进 localStorage，Cookie 里只有服务端签发的随机会话票据。
      */
     private String resolveToken(HttpServletRequest request) {
         String authorization = request.getHeader(HEADER_AUTHORIZATION);
         if (CharSequenceUtil.isBlank(authorization)) {
             authorization = request.getHeader("token");
         }
-        if (CharSequenceUtil.isBlank(authorization)) {
+        if (CharSequenceUtil.isNotBlank(authorization)) {
+            return authorization.startsWith(TOKEN_PREFIX)
+                    ? authorization.substring(TOKEN_PREFIX.length())
+                    : authorization;
+        }
+        return whAuthSessionService.resolveSession(readSessionCookie(request));
+    }
+
+    /**
+     * 读取会话 Cookie
+     */
+    private String readSessionCookie(HttpServletRequest request) {
+        Cookie[] cookies = request.getCookies();
+        if (cookies == null) {
             return null;
         }
-        return authorization.startsWith(TOKEN_PREFIX)
-                ? authorization.substring(TOKEN_PREFIX.length())
-                : authorization;
+        for (Cookie cookie : cookies) {
+            if (WhAuthSessionService.SESSION_COOKIE.equals(cookie.getName())) {
+                return cookie.getValue();
+            }
+        }
+        return null;
     }
 
     /**

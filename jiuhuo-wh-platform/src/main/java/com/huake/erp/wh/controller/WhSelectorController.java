@@ -175,7 +175,7 @@ public class WhSelectorController {
     /**
      * 档案下拉数据（按档案归属类型）
      *
-     * @param type CUSTOMER / SUPPLIER / LOGISTICS
+     * @param type CUSTOMER / SUPPLIER / LOGISTICS（历史 CARRIER 兼容）
      */
     @GetMapping("/archives")
     @ApiOperation("档案下拉数据")
@@ -191,6 +191,8 @@ public class WhSelectorController {
                 list = whSelectorMapper.selectSuppliers(keyword);
                 break;
             case "LOGISTICS":
+            // 历史前端/任务里把承运商写成 CARRIER，同一类档案不能落回客户
+            case "CARRIER":
                 list = whSelectorMapper.selectLogistics(keyword);
                 break;
             case "CUSTOMER":

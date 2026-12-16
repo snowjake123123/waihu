@@ -65,6 +65,10 @@ public class WhPhoneAuth extends BaseModel {
     @TableField(value = "app_name")
     private String appName;
 
+    @ApiModelProperty(value = "关联坐席id，可空")
+    @TableField(value = "seat_id")
+    private Long seatId;
+
     @ApiModelProperty(value = "外显手机号")
     @TableField(value = "display_phone")
     private String displayPhone;

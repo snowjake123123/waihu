@@ -199,45 +199,29 @@
 
 <script>
 import { getWhSelectorArchivesAPI, getWhSelectorContactsAPI, getWhSelectorUsersAPI } from '@/api/wh'
+import { targetTypeLabel } from '@/utils/wh-target-type'
 
-const TYPE_TIP = {
-  CUSTOMER: '客户档案',
-  SUPPLIER: '供货商档案',
-  CARRIER: '承运商档案',
-  DEALINGS: '服务商档案'
-}
-
-// 页签定义：name 为内部类型，label 为展示名
+// 页签定义：name 与「档案归属」单一来源保持一致（承运商=LOGISTICS）
 const TABS = [
   { name: 'CUSTOMER', label: '客户' },
   { name: 'SUPPLIER', label: '供货商' },
-  { name: 'CARRIER', label: '承运商' },
+  { name: 'LOGISTICS', label: '承运商' },
   { name: 'DEALINGS', label: '服务商' },
   { name: 'COLLEAGUE', label: '单位同事' }
 ]
 
-// 任务的「档案归属」取值 → 选择联系人页签
+// 任务的「档案归属」取值 → 选择联系人页签（历史 CARRIER 归到承运商）
 const LOCK_TYPE_TO_TAB = {
   CUSTOMER: 'CUSTOMER',
   SUPPLIER: 'SUPPLIER',
-  CARRIER: 'CARRIER',
-  LOGISTICS: 'CARRIER',
+  CARRIER: 'LOGISTICS',
+  LOGISTICS: 'LOGISTICS',
   DEALINGS: 'DEALINGS',
   OTHER: 'COLLEAGUE'
 }
 
-const LOCK_TYPE_LABEL = {
-  CUSTOMER: '客户',
-  SUPPLIER: '供货商',
-  CARRIER: '承运商',
-  // 物流服务商与承运商是同一类档案，历史任务统一按承运商展示
-  LOGISTICS: '承运商',
-  DEALINGS: '服务商',
-  OTHER: '单位同事'
-}
-
 // ERP 承运商没有联系人子表，档案上的电话直接当联系人电话
-const ARCHIVE_PHONE_TYPES = ['CARRIER', 'LOGISTICS']
+const ARCHIVE_PHONE_TYPES = ['LOGISTICS', 'CARRIER']
 
 const EMPTY_LIST = []
 
@@ -297,7 +281,7 @@ export default {
       return !!this.lockType && !!LOCK_TYPE_TO_TAB[this.lockType]
     },
     lockTypeLabel() {
-      return LOCK_TYPE_LABEL[this.lockType] || this.lockType
+      return targetTypeLabel(this.lockType) || this.lockType
     },
     // 联系人归属：锁定时一律取任务档案归属，保证任务列表归属与名单一致
     pickType() {
@@ -308,7 +292,7 @@ export default {
       return 'OTHER'
     },
     typeTip() {
-      return TYPE_TIP[this.activeType] || '档案'
+      return this.isColleague ? '单位同事' : (targetTypeLabel(this.activeType) || '档案') + '档案'
     },
     pagedArchives() {
       const start = (this.archivePage.pageNum - 1) * this.archivePage.pageSize

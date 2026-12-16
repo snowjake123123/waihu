@@ -4,24 +4,33 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.huake.erp.common.tools.util.SecurityUtil;
 import com.huake.erp.model.base.response.BaseResult;
 import com.huake.erp.security.model.SecurityUserInfo;
+import com.huake.erp.wh.auth.WhAdminGuard;
 import com.huake.erp.wh.platform.WhPlatformFactory;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhBillingService;
 import com.huake.erp.wh.service.WhLineRoutingService;
 import com.huake.erp.wh.service.WhRestrictedPhoneService;
+import com.huake.erp.wh.support.WhCallEndGuard;
 import com.huake.erp.wh.support.WhCallNoGenerator;
 import com.huake.erp.wh.support.WhPhoneUtil;
+import com.huake.erp.wh.support.WhTargetType;
 import com.huake.erp.wh.dao.mapper.WhCallRecordMapper;
 import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
+import com.huake.erp.wh.dao.mapper.WhCallTaskMapper;
 import com.huake.erp.wh.dao.mapper.WhConfigMapper;
 import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
 import com.huake.erp.wh.dao.mapper.WhTranscriptMapper;
 import com.huake.erp.wh.entity.WhCallRecord;
+import com.huake.erp.wh.entity.WhCallTask;
 import com.huake.erp.wh.entity.WhCallTaskCustomer;
 import com.huake.erp.wh.entity.WhPhoneAuth;
 import com.huake.erp.wh.entity.WhRestrictedPhone;
+import com.huake.erp.wh.entity.WhSeat;
+import com.huake.erp.wh.entity.WhSeatState;
 import com.huake.erp.wh.entity.WhTranscript;
 import com.huake.erp.wh.platform.WhCallPlatform;
+import com.huake.erp.wh.service.WhSeatService;
+import com.huake.erp.wh.service.WhPostcallService;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import org.springframework.dao.DuplicateKeyException;
@@ -55,8 +64,6 @@ public class WhCallController {
 
     private static final String STATUS_CONNECTED = "CONNECTED";
 
-    private static final String STATUS_NO_ANSWER = "NO_ANSWER";
-
     /** 通话编号冲突时的最大重试次数 */
     private static final int MAX_CALL_NO_RETRY = 3;
 
@@ -79,6 +86,12 @@ public class WhCallController {
     private WhCallTaskCustomerMapper whCallTaskCustomerMapper;
 
     @Resource
+    private WhCallTaskMapper whCallTaskMapper;
+
+    @Resource
+    private WhSeatService whSeatService;
+
+    @Resource
     private WhPlatformFactory whPlatformFactory;
 
     @Resource
@@ -92,6 +105,12 @@ public class WhCallController {
 
     @Resource
     private WhRestrictedPhoneService whRestrictedPhoneService;
+
+    @Resource
+    private WhPostcallService whPostcallService;
+
+    @Resource
+    private WhAdminGuard whAdminGuard;
 
     @PostMapping("/start")
     @ApiOperation("发起外呼（回拨式，先呼坐席再转呼客户）")
@@ -114,6 +133,26 @@ public class WhCallController {
         }
         if (auth == null) {
             return BaseResult.ofFail(4600, "当前账号未获外呼电话授权，请先在【外呼管理-电话授权】中开通");
+        }
+
+        // 坐席维度校验：停用坐席禁止拨号；seat.enforce.online=true 时必须先上线；并发受 max_concurrent 限制
+        WhSeat seat = whSeatService.findByUserId(userId);
+        if (seat != null) {
+            if ("DISABLED".equals(seat.getStatus())) {
+                return BaseResult.ofFail(4600, "当前坐席已停用，请联系管理员启用后再拨号");
+            }
+            WhSeatState seatState = whSeatService.getState(seat.getId());
+            boolean enforceOnline = "true".equalsIgnoreCase(configValue("seat.enforce.online", "false"));
+            if (enforceOnline && (seatState == null || "OFFLINE".equals(seatState.getState()))) {
+                return BaseResult.ofFail(4600, "坐席未上线，请先在工作台切换为「空闲」后再拨号");
+            }
+            int maxConcurrent = seat.getMaxConcurrent() == null || seat.getMaxConcurrent() <= 0
+                    ? 1 : seat.getMaxConcurrent();
+            int usedConcurrent = seatState == null || seatState.getConcurrencyUsed() == null
+                    ? 0 : seatState.getConcurrencyUsed();
+            if (usedConcurrent >= maxConcurrent) {
+                return BaseResult.ofFail(4600, "已达坐席并发上限（" + usedConcurrent + "/" + maxConcurrent + "）");
+            }
         }
 
         // 资金校验：仅在拨号入口拦截欠费超额；通话中途不做任何余额判断，不会因余额不足断线
@@ -173,6 +212,18 @@ public class WhCallController {
         String displayPhone = route != null && route.getLine() != null && route.getDefaultNumber() != null
                 ? route.getDefaultNumber() : auth.getDisplayPhone();
 
+        // 任务回挂：优先取前端传的 taskId / taskCustomerId，补齐 G1（通话记录可追溯所属任务）
+        Long taskCustomerId = toLong(body.get("taskCustomerId"));
+        WhCallTaskCustomer taskCustomer = taskCustomerId == null ? null : whCallTaskCustomerMapper.selectById(taskCustomerId);
+        Long callTaskId = toLong(body.get("taskId"));
+        if (callTaskId == null && taskCustomer != null) {
+            callTaskId = taskCustomer.getTaskId();
+        }
+        WhCallTask callTask = callTaskId == null ? null : whCallTaskMapper.selectById(callTaskId);
+        if (callTask == null) {
+            callTaskId = null;
+        }
+
         Date now = new Date();
         WhCallRecord record = new WhCallRecord();
         record.setCallTime(now);
@@ -183,8 +234,10 @@ public class WhCallController {
         record.setCalleeName(str(body.get("calleeName")));
         record.setCalleePhone(calleePhone);
         record.setTargetCompany(str(body.get("targetCompany")));
-        record.setTargetType(body.get("targetType") == null ? "OTHER" : str(body.get("targetType")));
+        record.setTargetType(WhTargetType.normalize(str(body.get("targetType"))));
         record.setTargetId(toLong(body.get("targetId")));
+        record.setTaskId(callTaskId);
+        record.setTaskName(callTask == null ? null : callTask.getTaskName());
         record.setDurationSec(0);
         record.setFee(BigDecimal.ZERO);
         record.setStatus(STATUS_DIALING);
@@ -215,15 +268,23 @@ public class WhCallController {
         record.setPlatformCallId(dialResult.getPlatformCallId());
         whCallRecordMapper.updateById(record);
 
-        // 若来自外呼任务名单，回写名单拨打状态
-        Long taskCustomerId = toLong(body.get("taskCustomerId"));
+        // 若来自外呼任务名单，回写名单拨打状态与归属坐席
         if (taskCustomerId != null) {
-            WhCallTaskCustomer customer = whCallTaskCustomerMapper.selectById(taskCustomerId);
+            WhCallTaskCustomer customer = taskCustomer != null ? taskCustomer : whCallTaskCustomerMapper.selectById(taskCustomerId);
             if (customer != null) {
                 customer.setDialStatus(STATUS_DIALING);
                 customer.setCallRecordId(record.getId());
+                if (customer.getAssignUserId() == null) {
+                    customer.setAssignUserId(userId);
+                    customer.setAssignUserName(user.getRealName());
+                    customer.setAssignTime(now);
+                }
                 whCallTaskCustomerMapper.updateById(customer);
             }
+        }
+        // 坐席状态：发起外呼后进入振铃（未建坐席/离线时静默跳过）
+        if (seat != null) {
+            whSeatService.systemState(seat.getId(), "RINGING", record.getId(), callTaskId, "发起外呼");
         }
 
         Map<String, Object> result = new HashMap<>(8);
@@ -260,18 +321,39 @@ public class WhCallController {
         if (record == null) {
             return BaseResult.ofFail(4600, "通话记录不存在");
         }
+        SecurityUserInfo user = currentUser();
+        if (user == null) {
+            return BaseResult.ofFail(4600, "登录状态已失效，请重新登录后再挂断");
+        }
+        // 归属校验：只能结束本人发起的通话，平台运营可代操作
+        if (record.getCallerUserId() != null && user.getUserId() != null
+                && !record.getCallerUserId().equals(user.getUserId()) && !whAdminGuard.isPlatformAdmin()) {
+            return BaseResult.ofFail(4600, "只能结束本人发起的通话");
+        }
         Map<String, Object> params = body == null ? new HashMap<>() : body;
-        // 兼容第三方/平台回调的 duration 与前端使用的 durationSec 两种写法
-        Object durationObj = params.get("durationSec") == null ? params.get("duration") : params.get("durationSec");
-        Integer durationSec = durationObj == null ? 0 : Integer.parseInt(durationObj.toString().trim());
-        String status = params.get("status") == null ? (durationSec > 0 ? STATUS_CONNECTED : STATUS_NO_ANSWER) : str(params.get("status"));
-        // 回调可能已先落最终结果：接通状态和时长只增不减，避免手动挂断把结果改回去
+        // 状态由客户端上报，但必须落在合法集合内；durationSec / duration 一律不再采信
+        String requestedStatus;
+        try {
+            requestedStatus = WhCallEndGuard.normalizeRequestedStatus(str(params.get("status")));
+        } catch (IllegalArgumentException e) {
+            return BaseResult.ofFail(4600, e.getMessage());
+        }
+        // 重复挂断幂等：已结束的通话直接回放库里的结果，避免反复调用把时长/费用越刷越大
+        if (WhCallEndGuard.finished(record.getStatus(), record.getCallEndTime())) {
+            return BaseResult.ofSuccess(record);
+        }
+        Date endTime = new Date();
+        String finalStatus = WhCallEndGuard.mergeStatus(record.getStatus(), requestedStatus);
+        // 首次确认接通时补记接通时间：有平台接通信号的取 callTime 作为计时基准，之后挂断只按服务端时间计时
+        if (WhCallEndGuard.CONNECTED.equals(finalStatus) && record.getAnswerTime() == null) {
+            record.setAnswerTime(record.getCallTime() == null ? endTime : record.getCallTime());
+        }
+        int serverDuration = WhCallEndGuard.computeDurationSec(record.getCallTime(), record.getAnswerTime(), endTime);
         int existingDuration = record.getDurationSec() == null ? 0 : record.getDurationSec();
-        int finalDuration = Math.max(existingDuration, durationSec);
-        String finalStatus = STATUS_CONNECTED.equals(record.getStatus()) ? STATUS_CONNECTED : status;
+        int finalDuration = Math.max(existingDuration, serverDuration);
         record.setDurationSec(finalDuration);
         record.setStatus(finalStatus);
-        record.setCallEndTime(new Date());
+        record.setCallEndTime(endTime);
         String recordingUrl = str(params.get("recordingUrl"));
         if (recordingUrl != null && !recordingUrl.isEmpty()) {
             record.setRecordingUrl(recordingUrl);
@@ -295,15 +377,35 @@ public class WhCallController {
             }
         }
 
-        // 同步任务名单状态
+        // 同步任务名单状态：未接通按任务重试策略写入下次可重试时间
         if (record.getCallerUserId() != null) {
             LambdaQueryWrapper<WhCallTaskCustomer> cw = new LambdaQueryWrapper<>();
             cw.eq(WhCallTaskCustomer::getCallRecordId, record.getId()).eq(WhCallTaskCustomer::getDeleteFlag, 0);
             List<WhCallTaskCustomer> customers = whCallTaskCustomerMapper.selectList(cw);
+            WhCallTask callTask = record.getTaskId() == null ? null : whCallTaskMapper.selectById(record.getTaskId());
+            int retryMax = callTask == null || callTask.getRetryMax() == null ? 0 : callTask.getRetryMax();
+            int retryInterval = callTask == null || callTask.getRetryIntervalSec() == null
+                    ? 1800 : callTask.getRetryIntervalSec();
+            boolean connected = STATUS_CONNECTED.equals(finalStatus);
+            Date nextRetry = !connected && retryMax > 0
+                    ? new Date(System.currentTimeMillis() + retryInterval * 1000L) : null;
             for (WhCallTaskCustomer c : customers) {
-                c.setDialStatus(STATUS_CONNECTED.equals(finalStatus) ? "CONNECTED" : "UNREACHED");
+                c.setDialStatus(connected ? "CONNECTED" : "UNREACHED");
+                c.setFailCode(connected ? null : ("BUSY".equals(finalStatus) ? "BUSY"
+                        : "INVALID".equals(finalStatus) ? "INVALID" : "NO_ANSWER"));
+                c.setNextRetryTime(nextRetry);
                 whCallTaskCustomerMapper.updateById(c);
             }
+            WhSeat seat = whSeatService.findByUserId(record.getCallerUserId());
+            if (seat != null) {
+                whSeatService.systemState(seat.getId(), "ACW", record.getId(), record.getTaskId(), "通话结束");
+            }
+        }
+        // 手动挂断同样进入后处理流水线（联调/模拟场景没有 CDR 回调）
+        try {
+            whPostcallService.enqueueForRecord(record, "CALLBACK", null);
+        } catch (Exception e) {
+            // 入队失败不影响挂断结果，可由补偿扫描兜底
         }
         return BaseResult.ofSuccess(record);
     }

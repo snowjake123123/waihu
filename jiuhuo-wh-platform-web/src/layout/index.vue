@@ -72,7 +72,7 @@ import {
 } from '@element-plus/icons-vue'
 import request from '@/utils/request'
 import { setPlatformAdminFlag } from '@/utils/auth'
-import { filterMenus, setPerms, getPerms, SCOPE_TENANT } from '@/utils/perm'
+import { filterMenus, filterMenuItems, setPerms, getPerms, SCOPE_TENANT, WORKBENCH_MENU_KEYS } from '@/utils/perm'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
 
 /**
@@ -82,19 +82,19 @@ const WORKBENCH_MENUS = [
   {
     title: '业务处理',
     items: [
-      { path: '/workbench/home', title: '坐席工作台', icon: Headset },
-      { path: '/workbench/task', title: '外呼任务', icon: Phone },
-      { path: '/workbench/record', title: '通话记录', icon: Document },
-      { path: '/workbench/script', title: '话术文档', icon: Reading }
+      { path: '/workbench/home', title: '坐席工作台', icon: Headset, permKey: WORKBENCH_MENU_KEYS.home },
+      { path: '/workbench/task', title: '外呼任务', icon: Phone, permKey: WORKBENCH_MENU_KEYS.task },
+      { path: '/workbench/record', title: '通话记录', icon: Document, permKey: WORKBENCH_MENU_KEYS.record },
+      { path: '/workbench/script', title: '话术文档', icon: Reading, permKey: WORKBENCH_MENU_KEYS.script }
     ]
   },
   {
     title: '复盘与分析',
     items: [
-      { path: '/workbench/dashboard', title: '管理看板', icon: Odometer },
-      { path: '/workbench/analysis', title: '问题库', icon: MagicStick },
-      { path: '/workbench/requirement', title: '需求池', icon: Collection },
-      { path: '/workbench/summary', title: '外呼日小结', icon: Tickets }
+      { path: '/workbench/dashboard', title: '管理看板', icon: Odometer, permKey: WORKBENCH_MENU_KEYS.dashboard },
+      { path: '/workbench/analysis', title: '问题库', icon: MagicStick, permKey: WORKBENCH_MENU_KEYS.analysis },
+      { path: '/workbench/requirement', title: '需求池', icon: Collection, permKey: WORKBENCH_MENU_KEYS.requirement },
+      { path: '/workbench/summary', title: '外呼日小结', icon: Tickets, permKey: WORKBENCH_MENU_KEYS.summary }
     ]
   }
 ]
@@ -109,9 +109,10 @@ const TENANT_MENUS = [
     items: [
       { path: '/tenant/overview', title: '企业概览', icon: PieChart, permKey: 'menu.tenant.overview' },
       { path: '/tenant/auth', title: '坐席与授权', icon: Iphone, permKey: 'menu.tenant.auth' },
+      { path: '/tenant/seat', title: '坐席管理', icon: Headset, permKey: 'menu.tenant.seat' },
       { path: '/tenant/app', title: '我的应用', icon: Grid, permKey: 'menu.tenant.app' },
       { path: '/tenant/access', title: '访问设置', icon: Lock, permKey: 'menu.tenant.access' },
-      { path: '/tenant/restricted', title: '受限电话', icon: CircleClose }
+      { path: '/tenant/restricted', title: '受限电话', icon: CircleClose, permKey: 'menu.tenant.restricted' }
     ]
   },
   {
@@ -138,7 +139,8 @@ export default {
       return path.indexOf('/tenant') === 0 ? 'tenant' : 'workbench'
     },
     menus() {
-      return WORKBENCH_MENUS.concat(this.enterpriseMenus)
+      // 工作台菜单同样按权限过滤：无权限的页面不出现在侧栏（fail-close）
+      return filterMenuItems(WORKBENCH_MENUS, SCOPE_TENANT).concat(this.enterpriseMenus)
     },
     enterpriseMenus() {
       const perm = getPerms(SCOPE_TENANT)

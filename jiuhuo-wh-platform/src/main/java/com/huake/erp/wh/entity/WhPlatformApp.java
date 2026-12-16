@@ -62,6 +62,14 @@ public class WhPlatformApp {
     @TableField(value = "seat_used")
     private Integer seatUsed;
 
+    @ApiModelProperty(value = "坐席号自动生成前缀，如 A")
+    @TableField(value = "seat_no_prefix")
+    private String seatNoPrefix;
+
+    @ApiModelProperty(value = "1=授权时自动建坐席")
+    @TableField(value = "auto_generate_seat")
+    private Integer autoGenerateSeat;
+
     @ApiModelProperty(value = "默认外显号码")
     @TableField(value = "caller")
     private String caller;
