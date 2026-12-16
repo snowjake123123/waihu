@@ -623,7 +623,7 @@ CREATE TABLE `wh_transcript` (
   `create_time` datetime DEFAULT NULL,
   `update_by` bigint DEFAULT NULL,
   `update_time` datetime DEFAULT NULL,
-  `delete_flag` tinyint DEFAULT '0' COMMENT '逻辑删除标志 0未删除 1已删除',
+  `delete_flag` tinyint NOT NULL DEFAULT '0' COMMENT '逻辑删除标志 0未删除 1已删除',
   `tenant_id` bigint NOT NULL DEFAULT '0' COMMENT '租户ID',
   `create_name` varchar(64) DEFAULT NULL,
   PRIMARY KEY (`id`),

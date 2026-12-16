@@ -94,10 +94,14 @@ X-Wh-Nonce     = 随机串，用于 Redis 5 分钟重放去重
 - 响应语义：签名/时间戳/nonce 不合法返回 **401**，密钥未就绪返回 **503**，报文错误 **400/422**，
   并发冲突 **409**，成功 **200**。线路侧通常对非 2xx 重试，因此临时故障不会被 200 静默吞掉。
 - 回调只对 `CONNECTED` 计费，按最终时长重算并补差；非接通状态金额为 0。
-- 转写占位依赖唯一键 `uk_wh_transcript_tenant_call (tenant_id, call_record_id, delete_flag)`。
-  存量库执行 `db/12_callback_hardening.sql`；已执行过旧版 12 脚本的环境执行
-  `db/13_transcript_unique_with_delete_flag.sql`。两个脚本都会先按「有正文 > DONE > id 最小」
-  去重，**执行前必须备份 `wh_transcript`**。
+- 转写占位依赖唯一键 `uk_wh_transcript_tenant_call (tenant_id, call_record_id, delete_flag)`，
+  `delete_flag` 为 `NOT NULL DEFAULT 0`。存量库执行 `db/12_callback_hardening.sql`；
+  已执行过旧版 12 脚本的环境执行 `db/13_transcript_unique_with_delete_flag.sql`；
+  已执行过 12/13 的环境补执行 `db/14_transcript_delete_flag_not_null.sql`。
+  脚本会先清理「存在活跃行时的软删副本」并按「有正文 > DONE > id 最小」去重，
+  **执行前必须备份 `wh_transcript`**。
+- 批量删除通话前会物理清理同通话的软删转写行，避免「活跃行 df=0 + 旧软删行 df=1」
+  并存时改 `delete_flag` 撞唯一键。
 
 ## 相关仓库
 

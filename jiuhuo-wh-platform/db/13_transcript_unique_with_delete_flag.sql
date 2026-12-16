@@ -11,6 +11,19 @@
 -- 脚本可重复执行。
 -- =============================================================================
 
+-- 1. 活跃转写存在时先物理清理旧软删副本，避免软删时撞唯一键
+DELETE d
+FROM wh_transcript d
+JOIN wh_transcript a
+  ON a.tenant_id = d.tenant_id
+ AND a.call_record_id = d.call_record_id
+ AND a.delete_flag = 0
+WHERE d.delete_flag = 1;
+
+-- 2. NULL 归一，避免 NULL 绕过唯一约束
+UPDATE wh_transcript SET delete_flag = 0 WHERE delete_flag IS NULL;
+
+-- 3. 去重（优先保留有正文 > DONE > id 最小）
 DROP TEMPORARY TABLE IF EXISTS wh_transcript_keep;
 CREATE TEMPORARY TABLE wh_transcript_keep AS
 SELECT id
@@ -85,6 +98,10 @@ CALL wh_drop_index_if_exists('wh_transcript', 'uk_wh_transcript_tenant_call');
 CALL wh_drop_index_if_exists('wh_transcript', 'idx_wh_transcript_tenant_call');
 CALL wh_add_index_if_absent('wh_transcript', 'uk_wh_transcript_tenant_call',
                             '`tenant_id`,`call_record_id`,`delete_flag`', 1);
+
+-- 4. delete_flag 收紧为 NOT NULL，避免 NULL 绕过唯一约束
+ALTER TABLE `wh_transcript`
+    MODIFY COLUMN `delete_flag` tinyint NOT NULL DEFAULT 0 COMMENT '逻辑删除标志 0未删除 1已删除';
 
 DROP PROCEDURE IF EXISTS wh_add_index_if_absent;
 DROP PROCEDURE IF EXISTS wh_drop_index_if_exists;
