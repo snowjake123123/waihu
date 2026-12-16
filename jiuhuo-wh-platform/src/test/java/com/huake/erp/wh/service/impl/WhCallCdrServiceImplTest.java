@@ -135,6 +135,7 @@ class WhCallCdrServiceImplTest {
         UpdateWrapper<WhCallRecord> wrapper = captor.getValue();
         assertTrue(wrapper.getSqlSet().contains("recording_url"));
         assertTrue(wrapper.getParamNameValuePairs().containsValue("http://recording/new.mp3"));
+        verify(whTranscriptMapper).deleteSoftDeleted(88L, 1003L);
         verify(whTranscriptMapper).upsertPending(88L, 1003L);
     }
 

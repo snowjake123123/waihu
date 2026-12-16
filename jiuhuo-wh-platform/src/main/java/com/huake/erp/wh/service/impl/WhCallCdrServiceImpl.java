@@ -235,6 +235,8 @@ public class WhCallCdrServiceImpl implements WhCallCdrService {
      * 并发回调不会重复插入 PENDING 记录。
      */
     private void ensureTranscript(WhCallRecord record, Long tenantId) {
+        // 重转写前清理软删行：唯一键含 delete_flag，避免反复软删/重建冲突
+        whTranscriptMapper.deleteSoftDeleted(tenantId, record.getId());
         whTranscriptMapper.upsertPending(tenantId, record.getId());
     }
 
