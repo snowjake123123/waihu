@@ -21,6 +21,10 @@ spring:
 wh:
   erp:
     base-url: ${WH_ERP_BASE_URL:http://127.0.0.1:9999/api}
+  # 本地前后端分离联调：Vite 已把 /api 代理到 9997，一般不需要跨域；
+  # 直接跨域访问（如 VITE_API_BASE_URL=http://127.0.0.1:9997/api）时在这里放开本地前端来源
+  cors:
+    allowed-origins: http://localhost:8083,http://127.0.0.1:8083
 
 # 线路平台 CDR 回调签名密钥（生产必须配置，不要写死真实值）
 # 也可在 wh_config 的全局行（tenant_id=0）配置 callback.sign.secret，优先级高于这里
