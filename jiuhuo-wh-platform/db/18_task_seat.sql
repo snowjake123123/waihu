@@ -349,7 +349,8 @@ INSERT INTO `wh_seat`
    `seat_type`, `status`, `work_status`, `create_time`, `delete_flag`, `tenant_id`, `remark`)
 SELECT a.id,
        CONCAT(COALESCE(NULLIF(app.seat_no_prefix, ''), 'S'),
-              LPAD(ROW_NUMBER() OVER (PARTITION BY a.tenant_id ORDER BY a.id), 4, '0')),
+              LPAD(COALESCE(mx.max_seq, 0)
+                   + ROW_NUMBER() OVER (PARTITION BY a.tenant_id ORDER BY a.id), 4, '0')),
        a.user_name, a.user_id, a.user_name, a.dept_id, a.dept_name,
        COALESCE(a.org_id, 0), COALESCE(a.org_name, ''),
        a.app_id, a.id, 1, 0,
@@ -357,6 +358,14 @@ SELECT a.id,
        '存量电话授权自动补建'
 FROM `wh_phone_auth` a
 LEFT JOIN `wh_platform_app` app ON app.id = a.app_id AND app.delete_flag = 0
+LEFT JOIN (
+  -- 按租户取现有坐席号的最大序号，新增授权续号，避免重复执行时撞唯一键
+  SELECT tenant_id,
+         MAX(CAST(REGEXP_SUBSTR(seat_no, '[0-9]+$') AS UNSIGNED)) AS max_seq
+  FROM `wh_seat`
+  WHERE delete_flag = 0
+  GROUP BY tenant_id
+) mx ON mx.tenant_id = a.tenant_id
 WHERE a.auth_status = 1
   AND a.delete_flag = 0
   AND a.tenant_id > 0

@@ -28,14 +28,18 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -197,6 +201,30 @@ class WhSeatServiceImplTest {
 
         assertEquals(0, handled);
         verify(whSeatStateMapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("技能组：多个主技能组返回业务码 4801，不再抛 IllegalArgumentException")
+    void bindSkillsRejectsMultiplePrimaryWithBizCode() {
+        when(whSeatSkillMapper.selectById(anyLong())).thenReturn(new WhSeatSkill());
+        List<Map<String, Object>> groups = new ArrayList<>();
+        groups.add(skillGroup(1L, true));
+        groups.add(skillGroup(2L, true));
+
+        BaseResult<Integer> result = service.bindSkills(Collections.singletonList(1001L), groups);
+
+        assertFalse(result.isSuccess());
+        assertEquals(4801, result.getCode());
+        verify(whSeatSkillRelMapper, never()).update(any(), any());
+        verify(whSeatMapper, never()).selectById(anyLong());
+    }
+
+    private Map<String, Object> skillGroup(Long skillGroupId, boolean primary) {
+        Map<String, Object> item = new HashMap<>();
+        item.put("skillGroupId", skillGroupId);
+        item.put("isPrimary", primary);
+        item.put("level", 1);
+        return item;
     }
 
     private void loginAs(Long userId) {

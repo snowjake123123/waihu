@@ -227,6 +227,10 @@ public class WhSeatServiceImpl implements WhSeatService {
             return BaseResult.ofFail(4801, "坐席名称不能为空");
         }
         seat.setSeatNo(seatNo);
+        String skillError = validateSkillGroups(skillGroups);
+        if (skillError != null) {
+            return BaseResult.ofFail(4801, skillError);
+        }
         if (!StringUtils.hasText(seat.getStatus())) {
             seat.setStatus(ENABLED);
         }
@@ -275,6 +279,12 @@ public class WhSeatServiceImpl implements WhSeatService {
         seat.setWorkStatus(null);
         if (!StringUtils.hasText(seat.getSeatName())) {
             seat.setSeatName(existing.getSeatName());
+        }
+        if (skillGroups != null) {
+            String skillError = validateSkillGroups(skillGroups);
+            if (skillError != null) {
+                return BaseResult.ofFail(4801, skillError);
+            }
         }
         seat.setUpdateTime(new Date());
         whSeatMapper.updateById(seat);
@@ -436,6 +446,10 @@ public class WhSeatServiceImpl implements WhSeatService {
     public BaseResult<Integer> bindSkills(List<Long> seatIds, List<Map<String, Object>> skillGroups) {
         if (seatIds == null || seatIds.isEmpty()) {
             return BaseResult.ofFail(4801, "请选择坐席");
+        }
+        String skillError = validateSkillGroups(skillGroups);
+        if (skillError != null) {
+            return BaseResult.ofFail(4801, skillError);
         }
         int updated = 0;
         for (Long seatId : seatIds) {
@@ -926,6 +940,33 @@ public class WhSeatServiceImpl implements WhSeatService {
         return current;
     }
 
+    private String validateSkillGroups(List<Map<String, Object>> skillGroups) {
+        if (skillGroups == null) {
+            return null;
+        }
+        Set<Long> seen = new HashSet<>();
+        int primaryCount = 0;
+        for (Map<String, Object> item : skillGroups) {
+            Long skillId = item.get("skillGroupId") == null ? null : longVal(item.get("skillGroupId"), 0L);
+            if (skillId == null || skillId <= 0) {
+                continue;
+            }
+            if (!seen.add(skillId)) {
+                return "同一坐席不能重复绑定技能组";
+            }
+            if (whSeatSkillMapper.selectById(skillId) == null) {
+                return "技能组不存在：" + skillId;
+            }
+            if (bool(item.get("isPrimary"), false)) {
+                primaryCount++;
+            }
+        }
+        if (primaryCount > 1) {
+            return "主技能组最多只能设置 1 个";
+        }
+        return null;
+    }
+
     private void replaceSkills(WhSeat seat, List<Map<String, Object>> skillGroups) {
         if (skillGroups == null) {
             return;
@@ -934,7 +975,6 @@ public class WhSeatServiceImpl implements WhSeatService {
         deleteWrapper.eq("seat_id", seat.getId()).set("delete_flag", 1);
         whSeatSkillRelMapper.update(null, deleteWrapper);
         Long primaryId = null;
-        int primaryCount = 0;
         for (Map<String, Object> item : skillGroups) {
             Long skillId = item.get("skillGroupId") == null ? null : longVal(item.get("skillGroupId"), 0L);
             if (skillId == null || skillId <= 0) {
@@ -942,7 +982,7 @@ public class WhSeatServiceImpl implements WhSeatService {
             }
             WhSeatSkill skill = whSeatSkillMapper.selectById(skillId);
             if (skill == null) {
-                throw new IllegalArgumentException("技能组不存在：" + skillId);
+                continue;
             }
             int level = intVal(item.get("level"), 1);
             boolean primary = bool(item.get("isPrimary"), false);
@@ -956,12 +996,8 @@ public class WhSeatServiceImpl implements WhSeatService {
             rel.setTenantId(seat.getTenantId());
             whSeatSkillRelMapper.insert(rel);
             if (primary) {
-                primaryCount++;
                 primaryId = skillId;
             }
-        }
-        if (primaryCount > 1) {
-            throw new IllegalArgumentException("主技能组最多只能设置 1 个");
         }
         UpdateWrapper<WhSeat> wrapper = new UpdateWrapper<>();
         wrapper.eq("id", seat.getId()).set("skill_group_id", primaryId);

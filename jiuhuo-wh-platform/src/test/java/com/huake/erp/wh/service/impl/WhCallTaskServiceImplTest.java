@@ -2,7 +2,9 @@ package com.huake.erp.wh.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.huake.erp.common.tools.util.SecurityUtil;
 import com.huake.erp.model.base.response.BaseResult;
+import com.huake.erp.security.model.SecurityUserInfo;
 import com.huake.erp.wh.dao.mapper.WhCallTaskCustomerMapper;
 import com.huake.erp.wh.dao.mapper.WhCallTaskMapper;
 import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
@@ -12,6 +14,7 @@ import com.huake.erp.wh.entity.WhCallTask;
 import com.huake.erp.wh.entity.WhTaskProgressSnapshot;
 import com.huake.erp.wh.service.support.WhTaskProgressSupport;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -63,6 +66,11 @@ class WhCallTaskServiceImplTest {
         MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
         TableInfoHelper.initTableInfo(assistant, WhCallTask.class);
         TableInfoHelper.initTableInfo(assistant, WhTaskProgressSnapshot.class);
+    }
+
+    @AfterEach
+    void clearUser() {
+        SecurityUtil.clear();
     }
 
     @Test
@@ -171,6 +179,55 @@ class WhCallTaskServiceImplTest {
 
         assertTrue(result.isSuccess());
         assertTrue(result.getData().containsKey("1"));
+    }
+
+    @Test
+    @DisplayName("暂停：普通坐席不能暂停他人任务，返回 4703")
+    void pauseRejectsOtherSeat() {
+        loginAs(99L);
+        when(whCallTaskMapper.selectById(1L)).thenReturn(task("PENDING"));
+
+        BaseResult<Map<String, Object>> result = service.pause(1L, "越权暂停");
+
+        assertFalse(result.isSuccess());
+        assertEquals(4703, result.getCode());
+        verify(whCallTaskMapper, never()).update(any(), any());
+        verify(whTaskDispatchLogMapper, never()).insert(any(com.huake.erp.wh.entity.WhTaskDispatchLog.class));
+    }
+
+    @Test
+    @DisplayName("继续：普通坐席不能继续他人任务，返回 4703")
+    void resumeRejectsOtherSeat() {
+        loginAs(99L);
+        when(whCallTaskMapper.selectById(1L)).thenReturn(task("PAUSED"));
+
+        BaseResult<Map<String, Object>> result = service.resume(1L);
+
+        assertFalse(result.isSuccess());
+        assertEquals(4703, result.getCode());
+        verify(whCallTaskMapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("暂停：任务归属坐席可正常暂停")
+    void ownerCanPauseTask() {
+        loginAs(11L);
+        WhCallTask task = task("PENDING");
+        when(whCallTaskMapper.selectById(1L)).thenReturn(task);
+        when(whCallTaskMapper.update(any(), any())).thenReturn(1);
+        when(whTaskProgressSupport.progress(any())).thenReturn(progress("PAUSED"));
+
+        BaseResult<Map<String, Object>> result = service.pause(1L, "线路维护");
+
+        assertTrue(result.isSuccess());
+    }
+
+    private void loginAs(Long userId) {
+        SecurityUserInfo user = new SecurityUserInfo();
+        user.setUserId(userId);
+        user.setRealName("坐席" + userId);
+        user.setTenantId(1L);
+        SecurityUtil.setUser(user);
     }
 
     private WhCallTask task(String status) {

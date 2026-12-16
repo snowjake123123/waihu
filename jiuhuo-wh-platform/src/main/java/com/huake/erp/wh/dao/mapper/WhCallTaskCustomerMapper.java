@@ -82,7 +82,7 @@ public interface WhCallTaskCustomerMapper extends BaseMapper<WhCallTaskCustomer>
      */
     @Select("<script>"
             + "SELECT task_id AS taskId, dial_status AS dialStatus, COUNT(*) AS total, "
-            + "SUM(CASE WHEN dial_status = 'PENDING' AND (next_retry_time IS NULL OR next_retry_time <= NOW()) THEN 1 ELSE 0 END) AS pendingCnt, "
+            + "SUM(CASE WHEN dial_status = 'PENDING' AND (next_retry_time IS NULL OR next_retry_time &lt;= NOW()) THEN 1 ELSE 0 END) AS pendingCnt, "
             + "SUM(CASE WHEN dial_status = 'PENDING' AND next_retry_time > NOW() THEN 1 ELSE 0 END) AS retryCnt, "
             + "SUM(CASE WHEN dial_status = 'DIALING' THEN 1 ELSE 0 END) AS dialingCnt, "
             + "SUM(CASE WHEN dial_status = 'CONNECTED' THEN 1 ELSE 0 END) AS connectedCnt, "

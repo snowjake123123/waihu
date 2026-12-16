@@ -17,6 +17,7 @@ import com.huake.erp.wh.entity.WhPhoneAuth;
 import com.huake.erp.wh.entity.WhTaskDispatchLog;
 import com.huake.erp.wh.entity.WhTaskProgressSnapshot;
 import com.huake.erp.wh.service.WhCallTaskService;
+import com.huake.erp.wh.service.support.WhDataScopeHelper;
 import com.huake.erp.wh.service.support.WhTaskProgressSupport;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -358,6 +359,9 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
         if (task == null) {
             return BaseResult.ofFail(4701, "任务不存在或已删除");
         }
+        if (!canManage(task)) {
+            return BaseResult.ofFail(4703, "无权操作该任务");
+        }
         if ("PAUSED".equals(task.getStatus())) {
             return BaseResult.ofSuccess(whTaskProgressSupport.progress(task));
         }
@@ -391,6 +395,9 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
         WhCallTask task = requireTask(id);
         if (task == null) {
             return BaseResult.ofFail(4701, "任务不存在或已删除");
+        }
+        if (!canManage(task)) {
+            return BaseResult.ofFail(4703, "无权操作该任务");
         }
         if (!"PAUSED".equals(task.getStatus())) {
             return BaseResult.ofFail(4702, "仅已暂停任务可以继续");
@@ -461,6 +468,20 @@ public class WhCallTaskServiceImpl implements WhCallTaskService {
             return null;
         }
         return task;
+    }
+
+    /**
+     * 任务操作权限：仅本人任务可操作，全量/部门数据范围放宽；无登录上下文（定时任务/内部调用）放行
+     */
+    private boolean canManage(WhCallTask task) {
+        SecurityUserInfo user = currentUser();
+        if (user == null) {
+            return true;
+        }
+        if (!"SELF".equals(WhDataScopeHelper.currentScope())) {
+            return true;
+        }
+        return user.getUserId() != null && user.getUserId().equals(task.getOwnerUserId());
     }
 
     /**
