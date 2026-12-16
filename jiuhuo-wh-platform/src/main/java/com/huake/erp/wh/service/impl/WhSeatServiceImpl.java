@@ -25,6 +25,7 @@ import com.huake.erp.wh.entity.WhSeatStateLog;
 import com.huake.erp.wh.platform.WhPlatformResolver;
 import com.huake.erp.wh.service.WhSeatService;
 import com.huake.erp.wh.service.support.WhDataScopeService;
+import com.huake.erp.wh.support.WhBizException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -733,17 +734,21 @@ public class WhSeatServiceImpl implements WhSeatService {
     public void systemState(Long seatId, String state, Long callId, Long taskId, String reason) {
         WhSeat seat = seatId == null ? null : whSeatMapper.selectById(seatId);
         if (seat == null) {
-            return;
+            throw new WhBizException(4804, "坐席不存在，无法同步状态");
         }
         WhSeatState current = ensureState(seat);
         String from = current.getState() == null ? OFFLINE : current.getState();
         String target = upper(state);
-        if (!TRANSITIONS.containsKey(target) || target.equals(from)) {
+        if (!TRANSITIONS.containsKey(target)) {
+            throw new WhBizException(4802, "不支持的状态：" + state);
+        }
+        if (target.equals(from)) {
             return;
         }
         Set<String> allowed = TRANSITIONS.get(from);
         if (allowed == null || !allowed.contains(target)) {
-            return;
+            // 非法流转必须外抛业务码：静默返回会让通话已发生但坐席仍停在原状态
+            throw new WhBizException(4803, "坐席状态不允许从 " + from + " 切换到 " + target);
         }
         int concurrency = current.getConcurrencyUsed() == null ? 0 : current.getConcurrencyUsed();
         if (RINGING.equals(target)) {

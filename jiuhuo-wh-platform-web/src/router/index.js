@@ -162,6 +162,12 @@ const routes = [
     meta: { title: '进入久火云呼' }
   },
   {
+    path: '/no-permission',
+    name: 'WhNoPermission',
+    component: () => import('@/views/error/no-permission.vue'),
+    meta: { title: '无访问权限' }
+  },
+  {
     path: '/workbench',
     component: Layout,
     redirect: '/workbench/home',
@@ -228,7 +234,7 @@ router.beforeEach(async (to, from, next) => {
     next({ path: '/login', query: isOps ? { scope: 'ops' } : {} })
     return
   }
-  if (to.path === '/login') {
+  if (to.path === '/login' || to.path === '/no-permission') {
     next()
     return
   }
@@ -258,7 +264,8 @@ router.beforeEach(async (to, from, next) => {
       return
     }
     ElMessage.error('当前账号没有访问工作台的权限，请联系管理员在「访问设置」中授权')
-    next('/login')
+    // F2 关闭默认菜单后会话仍然有效，停在无权限页引导授权，不再裸跳登录
+    next('/no-permission')
     return
   }
   next()

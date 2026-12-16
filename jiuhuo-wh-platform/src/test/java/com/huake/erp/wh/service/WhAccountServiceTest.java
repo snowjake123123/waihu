@@ -22,6 +22,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -209,6 +210,29 @@ class WhAccountServiceTest {
         assertEquals("CONSUME", captor.getValue().getFlowType());
         assertEquals(0, captor.getValue().getAmount().compareTo(new BigDecimal("50.00")));
         verify(whTenantAccountMapper).updateById(any(WhTenantAccount.class));
+    }
+
+    @Test
+    @DisplayName("Q1：账户流水保留 4 位小数，余额与流水净额一致（不再 0.075→0.08）")
+    void flowKeepsFourDecimalsAndBalancesMatch() {
+        when(whAccountFlowMapper.insert(any(WhAccountFlow.class))).thenReturn(1);
+
+        String flowNo = ReflectionTestUtils.invokeMethod(whAccountService, "writeFlow",
+                88L, 0L, "CONSUME", -1,
+                new BigDecimal("0.075"), new BigDecimal("99.850"), new BigDecimal("99.775"),
+                "CALL", 1L, "C1", "2026-12", "Q1 精度回归", 9L);
+
+        assertNotNull(flowNo);
+        ArgumentCaptor<WhAccountFlow> captor = ArgumentCaptor.forClass(WhAccountFlow.class);
+        verify(whAccountFlowMapper).insert(captor.capture());
+        WhAccountFlow flow = captor.getValue();
+        assertEquals(4, flow.getAmount().scale());
+        assertEquals(0, flow.getAmount().compareTo(new BigDecimal("0.0750")));
+        assertEquals(0, flow.getBalanceBefore().compareTo(new BigDecimal("99.8500")));
+        assertEquals(0, flow.getBalanceAfter().compareTo(new BigDecimal("99.7750")));
+        // 账实一致：变动前余额 - 发生额 = 变动后余额
+        assertEquals(0, flow.getBalanceBefore().subtract(flow.getAmount())
+                .compareTo(flow.getBalanceAfter()));
     }
 
     private WhRecharge recharge(String payStatus, BigDecimal amount, BigDecimal gift) {

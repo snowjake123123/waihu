@@ -1406,7 +1406,8 @@ public class WhLineService {
     private WhLine requireLine(Long id) {
         WhLine line = id == null ? null : whLineMapper.selectById(id);
         if (line == null) {
-            throw new IllegalStateException("线路不存在");
+            // 线路不存在属于「找不到」而非系统故障，返回 404 业务码
+            throw new com.huake.erp.wh.support.WhBizException(404, "线路不存在");
         }
         return line;
     }

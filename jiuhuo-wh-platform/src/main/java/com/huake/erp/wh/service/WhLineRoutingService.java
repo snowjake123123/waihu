@@ -205,7 +205,8 @@ public class WhLineRoutingService {
         Long tenant = tenantId == null ? 0L : tenantId;
         WhLine line = lineId == null ? null : whLineMapper.selectById(lineId);
         if (line == null) {
-            throw new IllegalStateException("线路不存在");
+            // 线路不存在返回 404 业务码，避免前端拿到笼统 500
+            throw new com.huake.erp.wh.support.WhBizException(404, "线路不存在");
         }
         assertTenant(line, tenant);
         if (!Integer.valueOf(1).equals(line.getStatus())) {

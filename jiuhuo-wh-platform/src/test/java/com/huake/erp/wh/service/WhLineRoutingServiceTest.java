@@ -8,6 +8,7 @@ import com.huake.erp.wh.dao.mapper.WhLineNumberMapper;
 import com.huake.erp.wh.entity.WhLine;
 import com.huake.erp.wh.entity.WhLineBind;
 import com.huake.erp.wh.entity.WhLineNumber;
+import com.huake.erp.wh.support.WhBizException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -127,6 +128,17 @@ class WhLineRoutingServiceTest {
 
         assertThrows(IllegalStateException.class,
                 () -> whLineRoutingService.resolve(88L, 1L, 5L, null, 400L));
+    }
+
+    @Test
+    @DisplayName("Q3：选择不存在的线路返回 404 业务码，而不是 500")
+    void missingLineReturns404() {
+        when(whLineMapper.selectById(999L)).thenReturn(null);
+
+        WhBizException ex = assertThrows(WhBizException.class,
+                () -> whLineRoutingService.selectLine(88L, 1L, 5L, 999L, "坐席"));
+
+        assertEquals(404, ex.getCode());
     }
 
     private WhLine line(Long id, Long tenantId, int status) {
