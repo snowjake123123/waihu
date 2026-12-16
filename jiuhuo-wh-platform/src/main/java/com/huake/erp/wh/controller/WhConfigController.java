@@ -74,8 +74,8 @@ public class WhConfigController {
         }
         String configKey = config.getConfigKey().trim();
         config.setConfigKey(configKey);
-        // 列表接口返回的是脱敏值，直接回写会把 ****** 存进库
-        if (config.getConfigValue() != null && config.getConfigValue().contains("****")) {
+        // 列表接口对敏感键返回脱敏值，回写形如 xxxx****yyyy 的值会覆盖真实密钥
+        if (WhSecretMask.isSensitiveKey(configKey) && WhSecretMask.isMaskedValue(config.getConfigValue())) {
             return BaseResult.ofFail(4600, "配置值疑似脱敏占位，请填写真实值");
         }
         boolean callbackSignKey = configKey.startsWith("callback.sign.");

@@ -74,6 +74,18 @@ class WhConfigControllerTest {
     }
 
     @Test
+    @DisplayName("非敏感键的正常星号内容不误伤")
+    void nonSensitiveKeyAllowsStarValue() {
+        when(whPlatformResolver.currentTenantId()).thenReturn(10L);
+        when(whConfigMapper.selectOne(any())).thenReturn(null);
+
+        BaseResult<WhConfig> result = whConfigController.save(config("workbench.banner", "活动****文案"));
+
+        assertTrue(result.isSuccess());
+        verify(whConfigMapper).insert(any(WhConfig.class));
+    }
+
+    @Test
     @DisplayName("拒绝把 **** 脱敏值原样写回")
     void maskedValueIsRejected() {
         BaseResult<WhConfig> result = whConfigController.save(config("platform.tencent.secretKey", "abcd****wxyz"));

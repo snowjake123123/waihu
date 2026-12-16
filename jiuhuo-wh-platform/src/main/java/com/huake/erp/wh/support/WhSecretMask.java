@@ -45,6 +45,17 @@ public final class WhSecretMask {
     }
 
     /**
+     * 是否形如脱敏占位值（前后各最多 8 位，中间连续 4 个以上星号）。
+     * 只用于敏感配置键，避免误伤正常包含星号的口令。
+     *
+     * @param value 配置值
+     * @return 是否脱敏占位
+     */
+    public static boolean isMaskedValue(String value) {
+        return value != null && value.matches("^.{0,8}\\*{4,}.{0,8}$");
+    }
+
+    /**
      * 脱敏：长度不足 8 位直接全掩码，否则保留前后各 4 位
      *
      * @param value 原值
