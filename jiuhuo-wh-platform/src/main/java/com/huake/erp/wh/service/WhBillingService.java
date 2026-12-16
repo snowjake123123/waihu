@@ -7,6 +7,7 @@ import com.huake.erp.wh.dao.mapper.WhArrearsMapper;
 import com.huake.erp.wh.dao.mapper.WhBillingInvoiceMapper;
 import com.huake.erp.wh.dao.mapper.WhBillingRuleMapper;
 import com.huake.erp.wh.dao.mapper.WhBillingUsageMapper;
+import com.huake.erp.wh.dao.mapper.WhLineRateMapper;
 import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
 import com.huake.erp.wh.dao.mapper.WhPlatformAppMapper;
 import com.huake.erp.wh.dao.mapper.WhTenantAccountMapper;
@@ -15,6 +16,7 @@ import com.huake.erp.wh.entity.WhBillingInvoice;
 import com.huake.erp.wh.entity.WhBillingRule;
 import com.huake.erp.wh.entity.WhBillingUsage;
 import com.huake.erp.wh.entity.WhCallRecord;
+import com.huake.erp.wh.entity.WhLineRate;
 import com.huake.erp.wh.entity.WhPhoneAuth;
 import com.huake.erp.wh.entity.WhPlatformApp;
 import com.huake.erp.wh.entity.WhTenantAccount;
@@ -78,6 +80,17 @@ public class WhBillingService {
     @Resource
     private WhArrearsMapper whArrearsMapper;
 
+    @Resource
+    private WhLineRateMapper whLineRateMapper;
+
+    @Resource
+    private WhLineSettings whLineSettings;
+
+    /** 已接通状态 */
+    private static final String STATUS_CONNECTED = "CONNECTED";
+
+    private static final String STATUS_COMPLETED = "COMPLETED";
+
     /**
      * 解析生效的计费规则：组织级优先，其次租户级；同层级按 priority 降序取第一条。
      *
@@ -131,13 +144,68 @@ public class WhBillingService {
         if (record == null || record.getId() == null || tenantId == null) {
             return BigDecimal.ZERO;
         }
-        boolean billable = "CONNECTED".equals(finalStatus);
         int safeDuration = Math.max(durationSec, 0);
         WhBillingRule rule = resolveRule(tenantId, orgId);
         BigDecimal unitPrice = rule == null ? new BigDecimal("0.15") : nvl(rule.getUnitPrice());
         String billingMode = rule == null ? MODE_MINUTE : modalOrDefault(rule.getBillingMode());
-        int billableMinutes = !billable || safeDuration <= 0 ? 0 : (safeDuration + 59) / 60;
-        BigDecimal amount = calculateAmount(rule, billingMode, unitPrice, billableMinutes);
+        boolean connected = isConnected(finalStatus, safeDuration);
+        int globalStep = whLineSettings == null ? 6 : whLineSettings.billingStep();
+        if (globalStep == 60) {
+            log.warn("线路计费按配置 line.billing.step=60 回退到旧口径：不足一分钟按一分钟（仅影响新话单）");
+        } else if (globalStep != 6) {
+            log.warn("线路计费步长 {} 非法，已纠正为 6 秒", globalStep);
+            globalStep = 6;
+        }
+
+        int billableSec = 0;
+        int billableSlices = 0;
+        int billableMinutes = 0;
+        BigDecimal amount = BigDecimal.ZERO;
+        // 0 秒接通不计费：没有有效通话时长就不产生切片，也不触发最低计费
+        if (connected && safeDuration > 0) {
+            if (globalStep == 60) {
+                billableMinutes = (safeDuration + 59) / 60;
+                billableSec = billableMinutes * 60;
+                billableSlices = (billableSec + 5) / 6;
+                amount = new BigDecimal(billableMinutes).multiply(unitPrice);
+            } else {
+                int sliceStep = rule == null || rule.getBillStepSec() == null || rule.getBillStepSec() <= 0
+                        ? globalStep : rule.getBillStepSec();
+                if (sliceStep != 6) {
+                    log.warn("计费规则步长 {} 不可用，已回显生效值 {} 秒（仅支持 6 秒切片，60 秒需走 line.billing.step）",
+                            sliceStep, globalStep);
+                    sliceStep = globalStep;
+                }
+                int minBillSec = rule == null || rule.getMinBillSec() == null ? 30 : Math.max(0, rule.getMinBillSec());
+                billableSec = Math.max(safeDuration, minBillSec);
+                billableSlices = (billableSec + sliceStep - 1) / sliceStep;
+                billableMinutes = (billableSec + 59) / 60;
+                BigDecimal pricePerSlice = unitPrice.multiply(new BigDecimal(sliceStep))
+                        .divide(new BigDecimal(60), 6, RoundingMode.HALF_UP);
+                amount = pricePerSlice.multiply(new BigDecimal(billableSlices));
+            }
+        }
+        if (MODE_SEAT.equals(billingMode) || MODE_MONTHLY.equals(billingMode)) {
+            // 坐席/包月模式：通话不单独收费，费用在月度账单中按坐席或包月计
+            amount = BigDecimal.ZERO;
+        } else if (connected && amount.compareTo(BigDecimal.ZERO) > 0
+                && rule != null && rule.getMinCharge() != null
+                && amount.compareTo(rule.getMinCharge()) < 0) {
+            amount = rule.getMinCharge();
+        }
+        // 至少保留 4 位小数，避免 61 秒 0.132 被截成 0.13；返回时去掉无意义尾零便于断言与展示
+        amount = amount.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal resultAmount = amount.stripTrailingZeros();
+        if (resultAmount.scale() < 2) {
+            resultAmount = resultAmount.setScale(2, RoundingMode.HALF_UP);
+        }
+        amount = resultAmount;
+
+        // 线路成本：仅接通话单按线路费率计算，与客户费共用同一套切片结果
+        java.util.Date callTime = record.getCallTime() == null ? new Date() : record.getCallTime();
+        LineCost lineCost = connected && record.getLineId() != null && billableSlices > 0
+                ? calcLineCost(record.getLineId(), tenantId, callTime, billableSlices)
+                : new LineCost();
 
         LambdaQueryWrapper<WhBillingUsage> existWrapper = new LambdaQueryWrapper<>();
         existWrapper.eq(WhBillingUsage::getCallRecordId, record.getId())
@@ -146,8 +214,8 @@ public class WhBillingService {
         WhBillingUsage exist = whBillingUsageMapper.selectOne(existWrapper);
         boolean created = false;
         if (exist == null) {
-            WhBillingUsage usage = buildUsage(record, billableMinutes, billingMode, unitPrice, rule, amount,
-                    safeDuration, tenantId, orgId);
+            WhBillingUsage usage = buildUsage(record, billableSec, billableSlices, billableMinutes,
+                    billingMode, unitPrice, rule, amount, safeDuration, tenantId, orgId, lineCost, callTime);
             try {
                 whBillingUsageMapper.insert(usage);
                 exist = usage;
@@ -165,16 +233,27 @@ public class WhBillingService {
         BigDecimal delta = amount.subtract(previousAmount);
         if (!created && (delta.compareTo(BigDecimal.ZERO) != 0
                 || !equalsInt(exist.getDurationSec(), safeDuration)
-                || !equalsInt(exist.getBillableMinutes(), billableMinutes))) {
+                || !equalsInt(exist.getBillableMinutes(), billableMinutes)
+                || !equalsInt(exist.getBillableSlices(), billableSlices)
+                || !java.util.Objects.equals(exist.getLineId(), record.getLineId()))) {
             UpdateWrapper<WhBillingUsage> update = new UpdateWrapper<>();
             update.eq("id", exist.getId())
                     .set("duration_sec", safeDuration)
+                    .set("billable_sec", billableSec)
+                    .set("billable_slices", billableSlices)
                     .set("billable_minutes", billableMinutes)
                     .set("billing_mode", billingMode)
                     .set("unit_price", unitPrice)
                     .set("seat_price", rule == null ? BigDecimal.ZERO : nvl(rule.getSeatPrice()))
                     .set("amount", amount)
+                    .set("line_id", record.getLineId())
                     .set("update_time", new Date());
+            // 线路费率/成本是首算快照：已有时不再随回调重算，避免历史成本漂移
+            if (exist.getLineRateId() == null) {
+                update.set("line_rate_id", lineCost.rateId)
+                        .set("line_unit_price", lineCost.unitPrice)
+                        .set("line_cost", lineCost.cost);
+            }
             whBillingUsageMapper.update(null, update);
         }
 
@@ -193,41 +272,36 @@ public class WhBillingService {
         return amount;
     }
 
-    private WhBillingUsage buildUsage(WhCallRecord record, int billableMinutes, String billingMode,
-                                      BigDecimal unitPrice, WhBillingRule rule, BigDecimal amount,
-                                      int durationSec, Long tenantId, Long orgId) {
+    private WhBillingUsage buildUsage(WhCallRecord record, int billableSec, int billableSlices,
+                                      int billableMinutes, String billingMode, BigDecimal unitPrice,
+                                      WhBillingRule rule, BigDecimal amount, int durationSec,
+                                      Long tenantId, Long orgId, LineCost lineCost, Date callTime) {
         WhBillingUsage usage = new WhBillingUsage();
         usage.setTenantId(tenantId);
         usage.setOrgId(orgId == null ? 0L : orgId);
         usage.setRuleId(rule == null ? null : rule.getId());
+        usage.setLineId(record.getLineId());
+        usage.setLineRateId(lineCost.rateId);
         usage.setCallRecordId(record.getId());
         usage.setCallNo(record.getCallNo());
         usage.setCallerUserId(record.getCallerUserId());
         usage.setCallerUserName(record.getCallerUserName());
         usage.setDurationSec(durationSec);
+        usage.setBillableSec(billableSec);
+        usage.setBillableSlices(billableSlices);
         usage.setBillableMinutes(billableMinutes);
         usage.setBillingMode(billingMode);
         usage.setUnitPrice(unitPrice);
+        usage.setLineUnitPrice(lineCost.unitPrice);
         usage.setSeatPrice(rule == null ? BigDecimal.ZERO : nvl(rule.getSeatPrice()));
         usage.setAmount(amount);
-        usage.setUsageDate(new Date());
-        usage.setPeriod(periodOf(new Date()));
+        usage.setLineCost(lineCost.cost);
+        // 跨月归属一律取 call_time（发起时间），不按回调/落库月份
+        usage.setUsageDate(new java.sql.Date(callTime.getTime()));
+        usage.setPeriod(periodOf(callTime));
         usage.setCreateTime(new Date());
         usage.setDeleteFlag(0);
         return usage;
-    }
-
-    private BigDecimal calculateAmount(WhBillingRule rule, String billingMode, BigDecimal unitPrice, int billableMinutes) {
-        if (MODE_SEAT.equals(billingMode) || MODE_MONTHLY.equals(billingMode)) {
-            // 坐席/包月模式：通话不单独收费，费用在月度账单中按坐席或包月计
-            return BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
-        }
-        BigDecimal amount = new BigDecimal(billableMinutes).multiply(unitPrice);
-        if (rule != null && rule.getMinCharge() != null && amount.compareTo(BigDecimal.ZERO) > 0
-                && amount.compareTo(rule.getMinCharge()) < 0) {
-            amount = rule.getMinCharge();
-        }
-        return amount.setScale(2, RoundingMode.HALF_UP);
     }
 
     /**
@@ -420,9 +494,11 @@ public class WhBillingService {
         int totalCalls = usages.size();
         int totalMinutes = 0;
         BigDecimal minuteAmount = BigDecimal.ZERO;
+        BigDecimal totalLineCost = BigDecimal.ZERO;
         for (WhBillingUsage usage : usages) {
             totalMinutes += usage.getBillableMinutes() == null ? 0 : usage.getBillableMinutes();
             minuteAmount = minuteAmount.add(nvl(usage.getAmount()));
+            totalLineCost = totalLineCost.add(nvl(usage.getLineCost()));
         }
 
         String billingMode = rule == null ? MODE_MINUTE : modalOrDefault(rule.getBillingMode());
@@ -451,7 +527,8 @@ public class WhBillingService {
             minuteAmount = BigDecimal.ZERO;
         }
 
-        BigDecimal totalAmount = minuteAmount.add(seatAmount).add(monthlyAmount).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal totalAmount = minuteAmount.add(seatAmount).add(monthlyAmount)
+                .setScale(4, RoundingMode.HALF_UP);
 
         LambdaQueryWrapper<WhBillingInvoice> existWrapper = new LambdaQueryWrapper<>();
         existWrapper.eq(WhBillingInvoice::getTenantId, tenantId)
@@ -480,6 +557,7 @@ public class WhBillingService {
         invoice.setSeatAmount(seatAmount);
         invoice.setMonthlyAmount(monthlyAmount);
         invoice.setTotalAmount(totalAmount);
+        invoice.setTotalLineCost(totalLineCost.setScale(4, RoundingMode.HALF_UP));
         invoice.setStatus("UNPAID");
         invoice.setRuleId(rule == null ? null : rule.getId());
         invoice.setRuleSnapshot(ruleSnapshot(rule, billingMode, unitPrice, seatCount));
@@ -536,6 +614,170 @@ public class WhBillingService {
             count++;
         }
         return count;
+    }
+
+    /**
+     * 是否已接通：只有接通话单参与计费（含最低计费时长）。
+     */
+    private boolean isConnected(String status, int durationSec) {
+        if (status == null || status.trim().isEmpty()) {
+            return durationSec > 0;
+        }
+        String value = status.trim().toUpperCase();
+        if (STATUS_CONNECTED.equals(value) || STATUS_COMPLETED.equals(value)) {
+            return true;
+        }
+        if ("NO_ANSWER".equals(value) || "BUSY".equals(value) || "INVALID".equals(value)
+                || "FAILED".equals(value) || "CANCELLED".equals(value) || "DIALING".equals(value)) {
+            return false;
+        }
+        return durationSec > 0;
+    }
+
+    /**
+     * 计算线路成本：按线路费率 + 6 秒切片，与客户费共用同一套切片数。
+     *
+     * <p>跨时段 SPLIT 时逐片按切片起始时间选档；FIRST 时以第一片定档。</p>
+     */
+    private LineCost calcLineCost(Long lineId, Long tenantId, java.util.Date callTime, int slices) {
+        LineCost result = new LineCost();
+        List<WhLineRate> candidates = loadLineRates(lineId, tenantId, callTime);
+        if (candidates.isEmpty()) {
+            return result;
+        }
+        WhLineRate primary = firstRateInWindow(candidates, callTime);
+        if (primary == null) {
+            return result;
+        }
+        WhLineRate firstMatched = primary;
+        BigDecimal cost = BigDecimal.ZERO;
+        boolean split = !"FIRST".equalsIgnoreCase(primary.getCrossPeriod());
+        if (!split) {
+            if ("CALL".equalsIgnoreCase(primary.getBillUnit())) {
+                cost = nvl(primary.getUnitPrice());
+            } else {
+                cost = nvl(primary.getUnitPrice()).multiply(new BigDecimal(slices))
+                        .divide(new BigDecimal(10), 6, RoundingMode.HALF_UP);
+            }
+        } else {
+            for (int i = 0; i < slices; i++) {
+                java.util.Date sliceTime = new java.util.Date(callTime.getTime() + i * 6000L);
+                WhLineRate rate = firstRateInWindow(candidates, sliceTime);
+                if (rate == null) {
+                    continue;
+                }
+                if ("CALL".equalsIgnoreCase(rate.getBillUnit())) {
+                    cost = cost.add(nvl(rate.getUnitPrice()));
+                } else {
+                    cost = cost.add(nvl(rate.getUnitPrice()).divide(new BigDecimal(10), 6, RoundingMode.HALF_UP));
+                }
+            }
+        }
+        if (firstMatched == null) {
+            return result;
+        }
+        if (firstMatched.getMinCharge() != null && cost.compareTo(BigDecimal.ZERO) > 0
+                && cost.compareTo(firstMatched.getMinCharge()) < 0) {
+            cost = firstMatched.getMinCharge();
+        }
+        result.rateId = firstMatched.getId();
+        result.unitPrice = nvl(firstMatched.getUnitPrice());
+        result.cost = cost.setScale(6, RoundingMode.HALF_UP);
+        return result;
+    }
+
+    /**
+     * 费率候选集：线路 + 租户（专属优先，0=通用）+ 生效日期，按优先级排序。
+     */
+    private List<WhLineRate> loadLineRates(Long lineId, Long tenantId, java.util.Date at) {
+        LambdaQueryWrapper<WhLineRate> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(WhLineRate::getLineId, lineId)
+                .eq(WhLineRate::getStatus, 1)
+                .eq(WhLineRate::getDeleteFlag, 0)
+                .and(w -> w.eq(WhLineRate::getTenantId, tenantId == null ? 0L : tenantId)
+                        .or().eq(WhLineRate::getTenantId, 0L));
+        List<WhLineRate> rates = whLineRateMapper.selectList(wrapper);
+        SimpleDateFormat dayFormat = new SimpleDateFormat("yyyy-MM-dd");
+        long day = java.sql.Date.valueOf(dayFormat.format(at)).getTime();
+        List<WhLineRate> eligible = new java.util.ArrayList<>();
+        for (WhLineRate rate : rates) {
+            if (rate.getEffectiveFrom() != null
+                    && java.sql.Date.valueOf(dayFormat.format(rate.getEffectiveFrom())).getTime() > day) {
+                continue;
+            }
+            if (rate.getEffectiveTo() != null
+                    && java.sql.Date.valueOf(dayFormat.format(rate.getEffectiveTo())).getTime() < day) {
+                continue;
+            }
+            eligible.add(rate);
+        }
+        final Long tenant = tenantId;
+        eligible.sort((a, b) -> {
+            int tenantCompare = Integer.compare(tenantRank(a, tenant), tenantRank(b, tenant));
+            if (tenantCompare != 0) {
+                return tenantCompare;
+            }
+            int priorityCompare = Integer.compare(nvlInt(b.getPriority()), nvlInt(a.getPriority()));
+            if (priorityCompare != 0) {
+                return priorityCompare;
+            }
+            long aFrom = a.getEffectiveFrom() == null ? Long.MIN_VALUE : a.getEffectiveFrom().getTime();
+            long bFrom = b.getEffectiveFrom() == null ? Long.MIN_VALUE : b.getEffectiveFrom().getTime();
+            if (aFrom != bFrom) {
+                return Long.compare(bFrom, aFrom);
+            }
+            return Long.compare(b.getId() == null ? 0 : b.getId(), a.getId() == null ? 0 : a.getId());
+        });
+        return eligible;
+    }
+
+    private int tenantRank(WhLineRate rate, Long tenantId) {
+        return rate.getTenantId() != null && rate.getTenantId().equals(tenantId) ? 0 : 1;
+    }
+
+    private WhLineRate firstRateInWindow(List<WhLineRate> rates, java.util.Date at) {
+        for (WhLineRate rate : rates) {
+            if (inWindow(rate, at)) {
+                return rate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 时段判定：time_to 小于 time_from 视为跨零点时段。
+     */
+    private boolean inWindow(WhLineRate rate, java.util.Date at) {
+        String from = rate.getTimeFrom();
+        String to = rate.getTimeTo();
+        if ((from == null || from.trim().isEmpty()) && (to == null || to.trim().isEmpty())) {
+            return true;
+        }
+        String now = new SimpleDateFormat("HH:mm").format(at);
+        if (from == null || from.trim().isEmpty()) {
+            return now.compareTo(to.trim()) < 0;
+        }
+        if (to == null || to.trim().isEmpty()) {
+            return now.compareTo(from.trim()) >= 0;
+        }
+        if (from.trim().compareTo(to.trim()) <= 0) {
+            return now.compareTo(from.trim()) >= 0 && now.compareTo(to.trim()) < 0;
+        }
+        // 跨零点：22:00-06:00
+        return now.compareTo(from.trim()) >= 0 || now.compareTo(to.trim()) < 0;
+    }
+
+    private int nvlInt(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    /**
+     * 线路成本计算结果。
+     */
+    private static class LineCost {
+        private Long rateId;
+        private BigDecimal unitPrice = BigDecimal.ZERO;
+        private BigDecimal cost = BigDecimal.ZERO;
     }
 
     private WhBillingRule selectEffectiveRule(Long tenantId, Long orgId, Date now) {
@@ -595,6 +837,9 @@ public class WhBillingService {
         sb.append("{\"ruleId\":").append(rule == null ? "null" : rule.getId())
                 .append(",\"ruleName\":\"").append(rule == null ? "默认按分钟计费" : safe(rule.getRuleName())).append("\"")
                 .append(",\"billingMode\":\"").append(billingMode).append("\"")
+                .append(",\"billStepSec\":").append(rule == null || rule.getBillStepSec() == null ? 6 : rule.getBillStepSec())
+                .append(",\"minBillSec\":").append(rule == null || rule.getMinBillSec() == null ? 30 : rule.getMinBillSec())
+                .append(",\"crossPeriod\":\"").append(rule == null || rule.getCrossPeriod() == null ? "SPLIT" : rule.getCrossPeriod()).append("\"")
                 .append(",\"unitPrice\":").append(unitPrice)
                 .append(",\"seatPrice\":").append(rule == null ? BigDecimal.ZERO : nvl(rule.getSeatPrice()))
                 .append(",\"monthlyFee\":").append(rule == null ? BigDecimal.ZERO : nvl(rule.getMonthlyFee()))

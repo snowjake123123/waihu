@@ -129,6 +129,18 @@ public class WhCallRecord extends BaseModel {
     @TableField(value = "platform_call_id")
     private String platformCallId;
 
+    @ApiModelProperty(value = "通话使用的线路id")
+    @TableField(value = "line_id")
+    private Long lineId;
+
+    @ApiModelProperty(value = "线路编码快照")
+    @TableField(value = "line_code")
+    private String lineCode;
+
+    @ApiModelProperty(value = "选路方式：BOUND绑定/GROUP主备/FALLBACK兜底")
+    @TableField(value = "route_mode")
+    private String routeMode;
+
     @ApiModelProperty(value = "跟进小结编码")
     @TableField(value = "summary_code")
     private String summaryCode;

@@ -140,6 +140,30 @@ class WhCallCdrServiceImplTest {
     }
 
     @Test
+    @DisplayName("线路快照在回调中保留，条件更新不清空 line_id")
+    void lineSnapshotSurvivesCallback() {
+        WhCallRecord record = record(1009L, 88L, "DIALING");
+        record.setLineId(500L);
+        record.setLineCode("LINE-500");
+        when(whCallRecordMapper.selectOne(any())).thenReturn(record);
+        when(whBillingService.settle(any(), anyString(), anyInt(), any(), any()))
+                .thenReturn(new BigDecimal("0.45"));
+
+        whCallCdrService.handleCallback(body("WH-LINE", 45, "CONNECTED", null));
+
+        ArgumentCaptor<WhCallRecord> billingCaptor = ArgumentCaptor.forClass(WhCallRecord.class);
+        verify(whBillingService).settle(billingCaptor.capture(), eq("CONNECTED"), eq(45), eq(88L), any());
+        assertEquals(500L, billingCaptor.getValue().getLineId());
+        assertEquals("LINE-500", billingCaptor.getValue().getLineCode());
+
+        ArgumentCaptor<UpdateWrapper<WhCallRecord>> updateCaptor = ArgumentCaptor.forClass(UpdateWrapper.class);
+        verify(whCallRecordMapper).update(any(), updateCaptor.capture());
+        // 回调只更新状态/时长/费用等字段，线路快照保持发起时的值
+        assertFalse(updateCaptor.getValue().getSqlSet().contains("line_id"));
+        assertFalse(updateCaptor.getValue().getSqlSet().contains("line_code"));
+    }
+
+    @Test
     @DisplayName("记录缺少租户信息时拒绝回调，避免写入无主数据")
     void callbackRejectsRecordWithoutTenant() {
         WhCallRecord record = record(1004L, null, "DIALING");

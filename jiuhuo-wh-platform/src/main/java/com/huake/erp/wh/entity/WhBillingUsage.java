@@ -39,6 +39,14 @@ public class WhBillingUsage {
     @TableField(value = "rule_id")
     private Long ruleId;
 
+    @ApiModelProperty(value = "线路id")
+    @TableField(value = "line_id")
+    private Long lineId;
+
+    @ApiModelProperty(value = "命中的线路费率id")
+    @TableField(value = "line_rate_id")
+    private Long lineRateId;
+
     @ApiModelProperty(value = "通话记录id")
     @TableField(value = "call_record_id")
     private Long callRecordId;
@@ -59,6 +67,14 @@ public class WhBillingUsage {
     @TableField(value = "duration_sec")
     private Integer durationSec;
 
+    @ApiModelProperty(value = "计费时长（秒），已含最低计费时长补足")
+    @TableField(value = "billable_sec")
+    private Integer billableSec;
+
+    @ApiModelProperty(value = "计费切片数（6秒/片）")
+    @TableField(value = "billable_slices")
+    private Integer billableSlices;
+
     @ApiModelProperty(value = "计费分钟数")
     @TableField(value = "billable_minutes")
     private Integer billableMinutes;
@@ -71,6 +87,10 @@ public class WhBillingUsage {
     @TableField(value = "unit_price")
     private BigDecimal unitPrice;
 
+    @ApiModelProperty(value = "线路单价快照（元/分钟）")
+    @TableField(value = "line_unit_price")
+    private BigDecimal lineUnitPrice;
+
     @ApiModelProperty(value = "元/坐席/月")
     @TableField(value = "seat_price")
     private BigDecimal seatPrice;
@@ -78,6 +98,10 @@ public class WhBillingUsage {
     @ApiModelProperty(value = "本条用量金额")
     @TableField(value = "amount")
     private BigDecimal amount;
+
+    @ApiModelProperty(value = "线路成本（元，6位小数）")
+    @TableField(value = "line_cost")
+    private BigDecimal lineCost;
 
     @ApiModelProperty(value = "用量日期")
     @TableField(value = "usage_date")

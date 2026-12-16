@@ -4,11 +4,14 @@ import com.huake.erp.wh.dao.mapper.WhArrearsMapper;
 import com.huake.erp.wh.dao.mapper.WhBillingInvoiceMapper;
 import com.huake.erp.wh.dao.mapper.WhBillingRuleMapper;
 import com.huake.erp.wh.dao.mapper.WhBillingUsageMapper;
+import com.huake.erp.wh.dao.mapper.WhLineRateMapper;
 import com.huake.erp.wh.dao.mapper.WhPhoneAuthMapper;
 import com.huake.erp.wh.dao.mapper.WhPlatformAppMapper;
 import com.huake.erp.wh.dao.mapper.WhTenantAccountMapper;
+import com.huake.erp.wh.entity.WhBillingRule;
 import com.huake.erp.wh.entity.WhBillingUsage;
 import com.huake.erp.wh.entity.WhCallRecord;
+import com.huake.erp.wh.entity.WhLineRate;
 import com.huake.erp.wh.entity.WhPhoneAuth;
 import com.huake.erp.wh.entity.WhTenantAccount;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,6 +75,12 @@ class WhBillingServiceTest {
     @Mock
     private WhArrearsMapper whArrearsMapper;
 
+    @Mock
+    private WhLineRateMapper whLineRateMapper;
+
+    @Mock
+    private WhLineSettings whLineSettings;
+
     @InjectMocks
     private WhBillingService whBillingService;
 
@@ -79,6 +88,8 @@ class WhBillingServiceTest {
     void setUp() {
         // 无自定义规则时按默认 0.15 元/分钟
         when(whBillingRuleMapper.selectList(any())).thenReturn(Collections.emptyList());
+        // 线路一期口径：默认 6 秒切片
+        when(whLineSettings.billingStep()).thenReturn(6);
     }
 
     @Test
@@ -132,15 +143,15 @@ class WhBillingServiceTest {
         when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
         BigDecimal fee = whBillingService.settle(record(2003L, "CONNECTED"), "CONNECTED", 999999, 88L, 0L);
 
-        // ceil(999999 / 60) = 16667 分钟 × 0.15
-        assertEquals(new BigDecimal("2500.05"), fee);
+        // 6 秒切片：ceil(999999 / 6) = 166667 片 × 0.015 = 2500.005，保留 4 位精度
+        assertEquals(new BigDecimal("2500.005"), fee);
         ArgumentCaptor<BigDecimal> feeCaptor = ArgumentCaptor.forClass(BigDecimal.class);
         verify(whPhoneAuthMapper).addMonthUsage(eq(88L), eq(5L), feeCaptor.capture(), eq(0));
-        assertEquals(new BigDecimal("2499.90"), feeCaptor.getValue());
+        assertEquals(new BigDecimal("2499.855"), feeCaptor.getValue());
         ArgumentCaptor<BigDecimal> arrearsCaptor = ArgumentCaptor.forClass(BigDecimal.class);
         verify(whTenantAccountMapper).applySettlement(eq(900L), eq(new BigDecimal("10.00")),
                 arrearsCaptor.capture(), eq(1));
-        assertEquals(new BigDecimal("2489.90"), arrearsCaptor.getValue());
+        assertEquals(new BigDecimal("2489.855"), arrearsCaptor.getValue());
     }
 
     @Test
@@ -258,6 +269,134 @@ class WhBillingServiceTest {
         verify(whTenantAccountMapper, never()).updateById(any(WhTenantAccount.class));
     }
 
+    @Test
+    @DisplayName("线路口径：5 秒接通按最低 30 秒计费，6 秒切片金额 0.075")
+    void sixSecondSlicingWithMinimumThirtySeconds() {
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("10.00")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
+
+        BigDecimal fee = whBillingService.settle(record(2100L, "CONNECTED"), "CONNECTED", 5, 88L, 0L);
+
+        // 最低 30 秒 = 5 个 6 秒切片 × 0.015 = 0.075，保留 4 位精度
+        assertEquals(new BigDecimal("0.075"), fee);
+        ArgumentCaptor<WhBillingUsage> captor = ArgumentCaptor.forClass(WhBillingUsage.class);
+        verify(whBillingUsageMapper).insert(captor.capture());
+        WhBillingUsage usage = captor.getValue();
+        assertEquals(30, usage.getBillableSec());
+        assertEquals(5, usage.getBillableSlices());
+        assertEquals(1, usage.getBillableMinutes());
+        assertEquals(0, usage.getLineCost().compareTo(BigDecimal.ZERO));
+    }
+
+    @Test
+    @DisplayName("BL-05：60 秒 0.12 元/分钟规则下 61 秒计 0.132，不落库为 0.13")
+    void sixtyOneSecondsKeepsFourDecimalPrecision() {
+        WhBillingRule rule = new WhBillingRule();
+        rule.setId(5L);
+        rule.setTenantId(88L);
+        rule.setOrgId(0L);
+        rule.setStatus(1);
+        rule.setDeleteFlag(0);
+        rule.setBillingMode("MINUTE");
+        rule.setUnitPrice(new BigDecimal("0.12"));
+        rule.setBillStepSec(6);
+        rule.setMinBillSec(30);
+        rule.setMinCharge(BigDecimal.ZERO);
+        when(whBillingRuleMapper.selectList(any())).thenReturn(Collections.singletonList(rule));
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("10.00")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
+
+        BigDecimal fee = whBillingService.settle(record(2102L, "CONNECTED"), "CONNECTED", 61, 88L, 0L);
+
+        // 61 秒 = 11 个 6 秒切片 × 0.012 = 0.132
+        assertEquals(new BigDecimal("0.132"), fee);
+        ArgumentCaptor<WhBillingUsage> captor = ArgumentCaptor.forClass(WhBillingUsage.class);
+        verify(whBillingUsageMapper).insert(captor.capture());
+        assertEquals(0, captor.getValue().getAmount().compareTo(new BigDecimal("0.132")));
+        assertEquals(11, captor.getValue().getBillableSlices());
+    }
+
+    @Test
+    @DisplayName("BL-12：显式 line.billing.step=60 回退旧口径，61 秒按 2 分钟计 0.30")
+    void explicitSixtySecondStepRollsBack() {
+        when(whLineSettings.billingStep()).thenReturn(60);
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("10.00")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
+
+        BigDecimal fee = whBillingService.settle(record(2103L, "CONNECTED"), "CONNECTED", 61, 88L, 0L);
+
+        assertEquals(new BigDecimal("0.30"), fee);
+        ArgumentCaptor<WhBillingUsage> captor = ArgumentCaptor.forClass(WhBillingUsage.class);
+        verify(whBillingUsageMapper).insert(captor.capture());
+        WhBillingUsage usage = captor.getValue();
+        assertEquals(120, usage.getBillableSec());
+        assertEquals(2, usage.getBillableMinutes());
+        assertEquals(0, usage.getAmount().compareTo(new BigDecimal("0.30")));
+    }
+
+    @Test
+    @DisplayName("0 秒边界：接通但 duration=0 不计费，0 片 0 元")
+    void zeroDurationConnectedIsNotBilled() {
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+
+        BigDecimal fee = whBillingService.settle(record(2104L, "CONNECTED"), "CONNECTED", 0, 88L, 0L);
+
+        assertEquals(new BigDecimal("0.00"), fee);
+        ArgumentCaptor<WhBillingUsage> captor = ArgumentCaptor.forClass(WhBillingUsage.class);
+        verify(whBillingUsageMapper).insert(captor.capture());
+        WhBillingUsage usage = captor.getValue();
+        assertEquals(0, usage.getBillableSec());
+        assertEquals(0, usage.getBillableSlices());
+        assertEquals(0, usage.getBillableMinutes());
+        assertEquals(0, usage.getAmount().compareTo(BigDecimal.ZERO));
+        verifyNoInteractions(whPhoneAuthMapper);
+        verifyNoInteractions(whTenantAccountMapper);
+    }
+
+    @Test
+    @DisplayName("线路口径：61 秒客户费 0.165，线路成本按 0.12 元/分钟算 0.132")
+    void lineRateCostUsesSameSixSecondSlices() {
+        WhCallRecord record = record(2101L, "CONNECTED");
+        record.setLineId(500L);
+        WhLineRate rate = new WhLineRate();
+        rate.setId(77L);
+        rate.setLineId(500L);
+        rate.setTenantId(88L);
+        rate.setUnitPrice(new BigDecimal("0.12"));
+        rate.setCrossPeriod("FIRST");
+        rate.setStatus(1);
+        rate.setDeleteFlag(0);
+        when(whLineRateMapper.selectList(any())).thenReturn(Collections.singletonList(rate));
+        when(whBillingUsageMapper.selectOne(any())).thenReturn(null);
+        when(whBillingUsageMapper.insert(any(WhBillingUsage.class))).thenReturn(1);
+        when(whPhoneAuthMapper.addMonthUsage(any(), any(), any(), anyInt())).thenReturn(1);
+        when(whTenantAccountMapper.selectByTenantForUpdate(88L)).thenReturn(account(new BigDecimal("10.00")));
+        when(whTenantAccountMapper.applySettlement(any(), any(), any(), any())).thenReturn(1);
+
+        BigDecimal fee = whBillingService.settle(record, "CONNECTED", 61, 88L, 0L);
+
+        // 61 秒 = ceil(61 / 6) = 11 片，客户费 11 × 0.015 = 0.165
+        assertEquals(new BigDecimal("0.165"), fee);
+        ArgumentCaptor<WhBillingUsage> captor = ArgumentCaptor.forClass(WhBillingUsage.class);
+        verify(whBillingUsageMapper).insert(captor.capture());
+        WhBillingUsage usage = captor.getValue();
+        assertEquals(11, usage.getBillableSlices());
+        assertEquals(500L, usage.getLineId());
+        assertEquals(77L, usage.getLineRateId());
+        assertEquals(0, usage.getLineUnitPrice().compareTo(new BigDecimal("0.12")));
+        assertEquals(0, usage.getLineCost().compareTo(new BigDecimal("0.132")));
+    }
+
     private WhCallRecord record(Long id, String status) {
         WhCallRecord record = new WhCallRecord();
         record.setId(id);
@@ -280,6 +419,9 @@ class WhBillingServiceTest {
         usage.setAmount(new BigDecimal(String.valueOf(amount)));
         usage.setBillableMinutes(minutes);
         usage.setDurationSec(duration);
+        // 与 6 秒切片口径保持一致，避免测试数据触发无意义的切片回填更新
+        usage.setBillableSec(duration <= 0 ? 0 : Math.max(duration, 30));
+        usage.setBillableSlices(duration <= 0 ? 0 : (Math.max(duration, 30) + 5) / 6);
         usage.setPeriod("2026-12");
         usage.setDeleteFlag(0);
         return usage;

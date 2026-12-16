@@ -119,6 +119,7 @@ const platformRoutes = [
   { path: 'overview', name: 'WhPlatformOverview', component: () => import('@/views/admin/overview/index.vue'), meta: { title: '运营概览' } },
   { path: 'tenant', name: 'WhPlatformTenant', component: () => import('@/views/admin/tenant/index.vue'), meta: { title: '租户管理' } },
   { path: 'account', name: 'WhPlatformAccount', component: () => import('@/views/admin/account/index.vue'), meta: { title: '云账号与线路' } },
+  { path: 'line', name: 'WhPlatformLine', component: () => import('@/views/admin/line/index.vue'), meta: { title: '线路管理' } },
   { path: 'app', name: 'WhPlatformApp', component: () => import('@/views/admin/app/index.vue'), meta: { title: '应用与坐席分配' } },
   { path: 'auth', name: 'WhPlatformAuth', component: () => import('@/views/admin/auth/index.vue'), meta: { title: '跨租户授权' } },
   { path: 'rule', name: 'WhPlatformRule', component: () => import('@/views/admin/rule/index.vue'), meta: { title: '计费规则' } },

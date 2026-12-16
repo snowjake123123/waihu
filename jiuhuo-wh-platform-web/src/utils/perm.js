@@ -40,6 +40,20 @@ export const PERM_TREE = {
     },
     {
       group: '平台运营',
+      key: 'menu.platform.line',
+      title: '线路管理',
+      buttons: [
+        { key: 'btn.platform.line.add', title: '新增线路' },
+        { key: 'btn.platform.line.edit', title: '编辑线路' },
+        { key: 'btn.platform.line.del', title: '删除线路' },
+        { key: 'btn.platform.line.probe', title: '手动拨测' },
+        { key: 'btn.platform.line.switch', title: '主备切换/回切' },
+        { key: 'btn.platform.line.rate', title: '维护费率' },
+        { key: 'btn.platform.line.bind', title: '绑定坐席/任务' }
+      ]
+    },
+    {
+      group: '平台运营',
       key: 'menu.platform.app',
       title: '应用与坐席分配',
       buttons: [

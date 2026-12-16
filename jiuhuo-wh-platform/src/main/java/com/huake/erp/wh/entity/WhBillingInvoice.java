@@ -71,6 +71,14 @@ public class WhBillingInvoice {
     @TableField(value = "total_amount")
     private BigDecimal totalAmount;
 
+    @ApiModelProperty(value = "本期线路成本合计（元），用于毛利")
+    @TableField(value = "total_line_cost")
+    private BigDecimal totalLineCost;
+
+    @ApiModelProperty(value = "本期迟到补单条数")
+    @TableField(value = "late_usage_count")
+    private Integer lateUsageCount;
+
     @ApiModelProperty(value = "状态：UNPAID / PAID / VOID")
     @TableField(value = "status")
     private String status;
